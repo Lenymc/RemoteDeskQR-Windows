@@ -1868,6 +1868,9 @@ public partial class MainWindow : Window
 
         // 切到/切走会话标签都要让气泡跟着出现或收起
         UpdateFloatingBubble();
+
+        // 连通性测试等一次性结果压在状态栏那一格上，不被这里的常规文案冲掉
+        ApplyStatusFlash();
     }
 
     // ================= 侧栏拖动排序 =================
@@ -2541,17 +2544,22 @@ public partial class MainWindow : Window
 
     // ================= 连通性测试 =================
 
+    /// <summary>
+    /// 测试连通性：结果只写状态栏那一行（不弹窗）。
+    /// 成功给「连通正常 · 建链 xx ms」，失败给一句「卡在哪一段」，完整的多行分析放进 ToolTip。
+    /// </summary>
     private async void OnTestClick(object sender, RoutedEventArgs e)
     {
         if (_vm.SelectedProfile is not { } profile)
         {
+            FlashStatus("先在左侧选一台主机", false, "「测试连通性」测的是当前选中的那条配置。");
             return;
         }
 
         var error = ValidateProfile(profile);
         if (error is not null)
         {
-            MessageBox.Show(error, "配置不完整", MessageBoxButton.OK, MessageBoxImage.Warning);
+            FlashStatus($"{profile.DisplayTitle} · 配置不完整，无法测试", false, error);
             return;
         }
 
@@ -2559,6 +2567,8 @@ public partial class MainWindow : Window
         try
         {
             _vm.Log(TunnelLogLevel.Info, "开始连通性测试…");
+            FlashStatus($"{profile.DisplayTitle} · 正在测试…", true, null);
+
             var result = await ConnectivityTester.TestAsync(profile.Proxy, profile.Host, profile.Port);
 
             foreach (var step in result.Steps)
@@ -2566,15 +2576,78 @@ public partial class MainWindow : Window
                 _vm.Log(result.Success ? TunnelLogLevel.Info : TunnelLogLevel.Error, $"探测：{step}");
             }
 
-            MessageBox.Show($"{result.Message}\n\n耗时 {result.ElapsedText}",
-                result.Success ? "连通性测试通过" : "连通性测试失败",
-                MessageBoxButton.OK,
-                result.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            FlashStatus(result.Success
+                    ? $"{profile.DisplayTitle} · 连通正常 · 建链 {result.ConnectMilliseconds ?? (int)Math.Round(result.Elapsed.TotalMilliseconds)} ms"
+                    : $"{profile.DisplayTitle} · 连通失败 · {FirstLine(result.Message)}",
+                result.Success,
+                result.Message);
         }
         finally
         {
             SetBusy(false);
         }
+    }
+
+    /// <summary>取多行提示的第一行，状态栏放不下整段分析。</summary>
+    private static string FirstLine(string text)
+    {
+        var line = text.Split('\n')[0].Trim();
+
+        // 「卡在「代理 → 目标 192.168.1.5:3389」：」这类句尾冒号去掉，读起来更像状态而不是报错
+        return line.TrimEnd('：', ':').Trim();
+    }
+
+    // ---- 状态栏的一行临时提示 ----
+    // 连通性测试、配置不完整这类「一次性结果」走这里：显示在端点信息那一格，8 秒后自动让位，
+    // 期间任何一次 UpdateShellState 都不会把它冲掉（配置页来回切也不会闪没）。
+
+    private const int StatusFlashSeconds = 8;
+
+    private string? _statusFlash;
+    private Brush? _statusFlashBrush;
+    private Brush? _sessionInfoDefaultBrush;
+    private DispatcherTimer? _statusFlashTimer;
+
+    private void FlashStatus(string text, bool ok, string? tooltip)
+    {
+        _statusFlash = text;
+        _statusFlashBrush = new SolidColorBrush(
+            ok ? Color.FromRgb(0x15, 0x80, 0x3D) : Color.FromRgb(0xB9, 0x1C, 0x1C));
+
+        SessionInfo.Text = text;
+        SessionInfo.Foreground = _statusFlashBrush;
+        SessionInfo.ToolTip = tooltip;
+
+        if (_statusFlashTimer is null)
+        {
+            _statusFlashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(StatusFlashSeconds) };
+            _statusFlashTimer.Tick += (_, _) =>
+            {
+                _statusFlashTimer!.Stop();
+                _statusFlash = null;
+                _statusFlashBrush = null;
+                SessionInfo.ToolTip = null;
+                UpdateShellState();
+            };
+        }
+
+        _statusFlashTimer.Stop();
+        _statusFlashTimer.Start();
+    }
+
+    /// <summary>临时提示还在显示时，让 UpdateShellState 别把状态栏那一格刷回端点信息。</summary>
+    private void ApplyStatusFlash()
+    {
+        _sessionInfoDefaultBrush ??= SessionInfo.Foreground;
+
+        if (_statusFlash is not null)
+        {
+            SessionInfo.Text = _statusFlash;
+            SessionInfo.Foreground = _statusFlashBrush ?? _sessionInfoDefaultBrush;
+            return;
+        }
+
+        SessionInfo.Foreground = _sessionInfoDefaultBrush;
     }
 
     // ================= 会话列表操作 =================
@@ -2947,6 +3020,35 @@ public partial class MainWindow : Window
 
     /// <summary>自检用：等价于在首页单击这张主机卡片（新行为＝常规模式连接，不自动最大化）。</summary>
     internal void ClickHomeCardForTest(ConnectionProfile profile) => _home.ClickCardForTest(profile);
+
+    /// <summary>自检用：选中某条配置（「测试连通性」作用在选中项上）。</summary>
+    internal void SelectProfileForTest(ConnectionProfile profile) => _vm.SelectedProfile = profile;
+
+    /// <summary>
+    /// 自检用：点一次「测试连通性」，等状态栏出现结果后把那一行的文本 / 颜色 / ToolTip 回读出来。
+    /// 用来证明结果是写进状态栏的，而不是弹了个对话框等人点「确定」。
+    /// </summary>
+    internal async Task<string> TestConnectivityForTestAsync()
+    {
+        OnTestClick(this, new RoutedEventArgs());
+
+        for (var i = 0; i < 80; i++)
+        {
+            await Task.Delay(200);
+
+            // 「正在测试…」是中间态，等它被结果替换掉
+            if (_statusFlash is { } flash && !flash.Contains("正在测试", StringComparison.Ordinal))
+            {
+                break;
+            }
+        }
+
+        return $"STATUS_FLASH={_statusFlash ?? "none"}" + Environment.NewLine
+               + $"STATUS_COLOR={(_statusFlashBrush as SolidColorBrush)?.Color.ToString() ?? "none"}"
+               + Environment.NewLine
+               + $"STATUS_TEXT={SessionInfo.Text}" + Environment.NewLine
+               + $"STATUS_TIP={SessionInfo.ToolTip ?? "none"}";
+    }
 
     /// <summary>自检用：直接按固定像素改远端画布，观察控件 DesktopWidth 是否真的跟着变。</summary>
     internal bool ForceDisplaySizeForTest(int width, int height) =>

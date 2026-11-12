@@ -180,6 +180,24 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证「测试连通性」的结果写进状态栏而不是弹窗：
+        //   RemoteDeskQR.exe --ui-test <配置名> <报告路径>
+        var testIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-test", StringComparison.OrdinalIgnoreCase));
+        if (testIdx >= 0 && testIdx + 2 < e.Args.Length)
+        {
+            _isSmokeTest = true;
+            var testProfile = e.Args[testIdx + 1];
+            var testReport = e.Args[testIdx + 2];
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiTestStatusAsync(testProfile, testReport);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证「内嵌桌面真的画在标签页里」：
         //   RemoteDeskQR.exe --ui-connect <host> <port> <user> <报告路径> [密码]
         // 附带 --ui-cycle 时还会再走一遍「断开 → 重连」，验证控件释放顺序。
@@ -1159,6 +1177,73 @@ public partial class App : Application
             report.AppendLine($"DRAG=exception: {ex.Message}");
             TryWrite(reportPath, report.ToString());
             Shutdown(6);
+        }
+    }
+
+    /// <summary>
+    /// 自检：「测试连通性」不弹窗，结果只出现在状态栏那一行。
+    /// 先测一台真实主机（应出「连通正常 · 建链 xx ms」），再拿一条不完整的配置测一次（应出提示而不是对话框）。
+    /// </summary>
+    private async Task RunUiTestStatusAsync(string profileName, string reportPath)
+    {
+        var report = new StringBuilder();
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false,
+            Topmost = true
+        };
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            if (window.FindProfileByName(profileName) is not { } profile)
+            {
+                report.AppendLine($"PROFILE={profileName} NOT_FOUND");
+                report.AppendLine("RESULT=fail");
+                TryWrite(reportPath, report.ToString());
+                window.Close();
+                Shutdown(8);
+                return;
+            }
+
+            window.SelectProfileForTest(profile);
+            await Task.Delay(400);
+
+            report.AppendLine($"PROFILE={profile.DisplayTitle} {profile.TargetEndpoint}");
+            report.AppendLine(await window.TestConnectivityForTestAsync());
+            report.AppendLine(
+                $"SHOT_STATUS={CaptureScreen(window, Path.ChangeExtension(reportPath, ".status.png"))}");
+
+            // 再拿一条缺主机地址的配置试：以前会弹「配置不完整」对话框，现在也只写状态栏
+            var broken = window.FindProfileByName("连接 2");
+            if (broken is not null)
+            {
+                window.SelectProfileForTest(broken);
+                await Task.Delay(300);
+                report.AppendLine("---- 不完整配置 ----");
+                report.AppendLine(await window.TestConnectivityForTestAsync());
+            }
+
+            report.AppendLine("RESULT=ok");
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
+            report.AppendLine("RESULT=fail");
+            TryWrite(reportPath, report.ToString());
+            Shutdown(9);
         }
     }
 
