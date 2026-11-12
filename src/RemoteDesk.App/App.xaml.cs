@@ -1709,15 +1709,32 @@ public partial class App : Application
             var pngPath = Path.ChangeExtension(outputPath, ".png");
             var screenshotNote = Capture(window, pngPath);
 
-            // 再截一张「代理」页，验证嵌套布局（代理配置区 + 说明卡片）
-            var tabs = FindTabControl(window);
-            if (tabs is not null && tabs.Items.Count > 1)
+            // 再截「配置」页：主窗口标签条是自绘的，先切到配置页，
+            // 然后把编辑器里的每个分页逐页截图，用于人工核对表单密度与对齐。
+            try
             {
-                tabs.SelectedIndex = 1;
+                window.TestConfigTab();
                 window.UpdateLayout();
                 window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
-                Capture(window, Path.ChangeExtension(outputPath, ".proxy.png"));
-                tabs.SelectedIndex = 0;
+                Capture(window, Path.ChangeExtension(outputPath, ".config.png"));
+
+                var tabs = FindTabControl(window);
+                if (tabs is not null && tabs.Items.Count > 1)
+                {
+                    for (var i = 0; i < tabs.Items.Count; i++)
+                    {
+                        tabs.SelectedIndex = i;
+                        window.UpdateLayout();
+                        window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                        Capture(window, Path.ChangeExtension(outputPath, $".config-{i}.png"));
+                    }
+
+                    tabs.SelectedIndex = 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                screenshotNote += " | 配置页截图失败：" + ex.Message;
             }
 
             window.Hide();

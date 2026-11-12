@@ -41,6 +41,9 @@ public sealed class EmbeddedSession : IAsyncDisposable
     private int _displayHeight;
     private string? _portPath;
 
+    /// <summary>连接期间自动填写「输入你的凭据」对话框；连上或失败后释放。</summary>
+    private RdpCredentialDialogFiller? _credFiller;
+
     /// <summary>
     /// 拨号后等待远端响应的上限。控件版本过旧 / 端口没设对 / 链路不通时，
     /// Connected 会一直是 false；没有这个上限就会永远停在「正在连接…」白屏。
@@ -214,6 +217,14 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
         else
         {
+            // 有些服务器（自签证书 + 协商 HYBRID_EX，实测 OMC-215）会让控件在 NLA 阶段
+            // 弹出「Windows 安全中心 / 输入你的凭据」：用户名照填、密码框留空。
+            // 控件不认 put_ClearTextPassword 交过去的密码，凭据管理器里的条目它也不读。
+            // 所以这里挂一个进程内填充器，检测到该对话框就把密码写进去并点确定。
+            _credFiller = RdpCredentialDialogFiller.Install(
+                Profile.Password,
+                msg => _log(TunnelLogLevel.Warning, msg));
+
             // Connect() 会先弹「网站正在尝试启动远程连接」确认框并阻塞，直到有人点「连接」。
             // 这里挂进程内钩子自动确认，等价于替用户点了那一下。
             using var guard = ConnectionWarningDialogGuard.Install();
@@ -234,6 +245,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
     public void Fail(string message, string? diagnostics = null)
     {
         _watch.Stop();
+        StopCredentialFiller();
         State = RemoteSessionState.Failed;
         StatusText = message;
         FailureDiagnostics = diagnostics;
@@ -454,7 +466,8 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
 
         ComDyn.TrySet(ocx, "UserName", profile.UserName);
-        ComDyn.TrySet(ocx, "Domain", profile.Domain);
+        // 用户名里自带域（CORP\user 或 UPN）时不要再传 Domain，否则引擎会拼成两段域。
+        ComDyn.TrySet(ocx, "Domain", profile.EffectiveDomain);
         ComDyn.TrySet(ocx, "ColorDepth", o.ColorDepth);
 
         // 分辨率：默认跟随控件实际像素尺寸，而不是用配置里的固定值。
@@ -799,8 +812,33 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
     }
 
+    /// <summary>收掉凭据框填充器（幂等）。</summary>
+    private void StopCredentialFiller()
+    {
+        var filler = Interlocked.Exchange(ref _credFiller, null);
+        if (filler is null)
+        {
+            return;
+        }
+
+        if (filler.FilledCount > 0)
+        {
+            _log(TunnelLogLevel.Info,
+                $"连接过程中自动填写凭据框 {filler.FilledCount} 次。");
+        }
+
+        filler.Dispose();
+    }
+
     private void Transition(RemoteSessionState state, string text)
     {
+        if (state is RemoteSessionState.Connected or RemoteSessionState.Disconnected
+            or RemoteSessionState.Failed)
+        {
+            // 连接要么成功要么失败，凭据框不会再出现，收掉填充器。
+            StopCredentialFiller();
+        }
+
         State = state;
         StatusText = text;
         _log(state == RemoteSessionState.Disconnected ? TunnelLogLevel.Warning : TunnelLogLevel.Info,
@@ -812,6 +850,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
     public async Task DisconnectAsync()
     {
         _watch.Stop();
+        StopCredentialFiller();
 
         if (Host.Ocx is { } ocx)
         {
@@ -833,6 +872,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
     {
         _watch.Stop();
         _watch.Tick -= OnWatchTick;
+        StopCredentialFiller();
 
         if (_tunnel is not null)
         {

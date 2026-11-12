@@ -110,6 +110,7 @@ public sealed class ConnectionProfile : ObservableObject
             if (Set(ref _userName, value ?? string.Empty))
             {
                 Raise(nameof(CredentialUserName));
+                Raise(nameof(EffectiveDomain));
             }
         }
     }
@@ -122,6 +123,7 @@ public sealed class ConnectionProfile : ObservableObject
             if (Set(ref _domain, value ?? string.Empty))
             {
                 Raise(nameof(CredentialUserName));
+                Raise(nameof(EffectiveDomain));
             }
         }
     }
@@ -203,6 +205,25 @@ public sealed class ConnectionProfile : ObservableObject
 
             var domain = Domain?.Trim() ?? string.Empty;
             return domain.Length == 0 ? user : $"{domain}\\{user}";
+        }
+    }
+
+    /// <summary>
+    /// 传给 RDP 引擎的域。用户名本身已带域（<c>CORP\user</c> 或 UPN）时返回空，
+    /// 否则引擎会把两处域拼在一起，登录必然失败。
+    /// </summary>
+    [JsonIgnore]
+    public string EffectiveDomain
+    {
+        get
+        {
+            var user = UserName?.Trim() ?? string.Empty;
+            if (user.Length == 0 || user.Contains('\\') || user.Contains('@'))
+            {
+                return string.Empty;
+            }
+
+            return Domain?.Trim() ?? string.Empty;
         }
     }
 

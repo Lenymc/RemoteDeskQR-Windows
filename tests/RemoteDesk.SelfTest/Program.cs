@@ -254,6 +254,8 @@ internal static class Program
 
             var already = new ConnectionProfile { UserName = @"CORP\admin", Domain = "OTHER" };
             Assert(already.CredentialUserName == @"CORP\admin", $"不该重复加域，实际 {already.CredentialUserName}");
+            Assert(already.EffectiveDomain == string.Empty, $"用户名已带域时不该再传 Domain，实际 {already.EffectiveDomain}");
+            Assert(withDomain.EffectiveDomain == "CORP", $"实际 {withDomain.EffectiveDomain}");
             return Task.CompletedTask;
         });
 
