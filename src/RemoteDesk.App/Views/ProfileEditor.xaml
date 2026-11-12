@@ -306,13 +306,13 @@
                         <CheckBox Content="忽略服务器证书不匹配（经隧道连接时建议开启）"
                                   IsChecked="{Binding SelectedProfile.Options.IgnoreServerCertificate}" />
                         <TextBlock Style="{StaticResource Hint}" Margin="20,0,0,8"
-                                   MaxWidth="440" HorizontalAlignment="Left"
+                                   MaxWidth="420" HorizontalAlignment="Left"
                                    Text="隧道入口是 127.0.0.x，而服务器证书签发对象是真实主机名，不开这个选项每次连接都会弹证书警告。开启后等同 authentication level:i:0。" />
 
                         <CheckBox Content="使用网络级别身份验证（CredSSP / NLA）"
                                   IsChecked="{Binding SelectedProfile.Options.EnableNla}" />
                         <TextBlock Style="{StaticResource Hint}" Margin="20,0,0,8"
-                                   MaxWidth="440" HorizontalAlignment="Left"
+                                   MaxWidth="420" HorizontalAlignment="Left"
                                    Text="域环境建议保持开启。若目标机器未开启 NLA，或代理链路下 CredSSP 握手失败，可关闭此项回退到传统 RDP 安全层（会降低安全性）。" />
 
                         <CheckBox Content="断线自动重连"
@@ -342,12 +342,12 @@
                         <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
                                    Text="填写后连接会直接启动该程序而非完整桌面，需要目标端已配置允许 RemoteApp 会话。" />
 
-                        <Separator Margin="0,16,0,10" />
+                        <Separator Margin="0,16,0,10" Width="440" HorizontalAlignment="Left" />
                         <Button Content="改用系统 mstsc 在新窗口打开"
                                 Style="{StaticResource LinkButton}"
                                 HorizontalAlignment="Left"
                                 Click="OnOpenExternalClick" />
-                        <TextBlock Style="{StaticResource Hint}"
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
                                    Text="备选方案：万一内嵌控件在你的系统上不可用（例如精简版镜像缺少 mstscax.dll），用它可以退回原生 mstsc。" />
                     </StackPanel>
                 </ScrollViewer>
