@@ -186,15 +186,16 @@
                                 Click="OnDepthClick" Tag="32" />
                     </WrapPanel>
 
-                    <TextBlock Text="气泡不透明度" FontSize="11" Foreground="#96A0B0" Margin="0,3,0,2" />
+                    <TextBlock Text="气泡透明度" FontSize="11" Foreground="#96A0B0" Margin="0,3,0,2" />
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
+                        <!-- 滑杆值就是「透明度」：0% 全不透明，90% 几乎只剩轮廓 -->
                         <Slider x:Name="OpacitySlider" Grid.Column="0" Style="{StaticResource BubbleSlider}"
-                                Minimum="20" Maximum="100" Value="50" SmallChange="5" LargeChange="10"
+                                Minimum="0" Maximum="90" Value="50" SmallChange="5" LargeChange="10"
                                 ValueChanged="OnOpacityChanged" />
                         <TextBlock x:Name="OpacityValue" Grid.Column="1" Text="50%"
                                    FontSize="11" Foreground="#C9D1DC" VerticalAlignment="Center"
@@ -203,25 +204,30 @@
 
                     <Border Height="1" Background="#333B4A" Margin="0,9,0,9" />
 
+                    <!-- 两个按钮等宽：中间单独留 6px 间距列，两侧都用 *，
+                         这样没有 Margin 吃掉宽度，两个按钮的外框才是真正一样大 -->
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
                         <Button Grid.Column="0" Style="{StaticResource PanelAction}"
                                 Click="OnExitModeClick">
                             <TextBlock x:Name="ExitModeText" Text="退出全屏"
-                                       FontSize="12" Foreground="#F2F4F7" />
+                                       FontSize="12" Foreground="#F2F4F7"
+                                       TextAlignment="Center" />
                         </Button>
 
-                        <Button Grid.Column="1" Style="{StaticResource PanelAction}" Margin="6,0,0,0"
+                        <Button Grid.Column="2" Style="{StaticResource PanelAction}"
                                 Click="OnMinimizeClick" ToolTip="最小化 RemoteDeskQR（会话保持连接）">
-                            <TextBlock Text="最小化" FontSize="12" Foreground="#F2F4F7" />
+                            <TextBlock Text="最小化" FontSize="12" Foreground="#F2F4F7"
+                                       TextAlignment="Center" />
                         </Button>
                     </Grid>
 
-                    <TextBlock x:Name="PanelHint" Text="每 10 秒测一次延迟 · Ctrl+Alt+Break 退出"
+                    <TextBlock x:Name="PanelHint" Text="Ctrl+Alt+Break 退出"
                                FontSize="10.5" Foreground="#79808C" Margin="0,8,0,0"
                                TextWrapping="Wrap" />
                 </StackPanel>

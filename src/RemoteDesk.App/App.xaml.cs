@@ -967,6 +967,14 @@ public partial class App : Application
             var pngPath = Path.ChangeExtension(reportPath, ".png");
             report.AppendLine($"SCREENSHOT={CaptureScreen(window, pngPath)}");
 
+            // 再把首页卡片的右键菜单弹出来（含「卡片颜色」配色子菜单），顺带试一次改色
+            window.CloseSidebarMenuForTest();
+            await Task.Delay(300);
+            report.AppendLine(window.TestHomeCardMenu());
+            await Task.Delay(500);
+            report.AppendLine(
+                $"SCREENSHOT_CARD_MENU={CaptureScreen(window, Path.ChangeExtension(reportPath, ".card.png"))}");
+
             TryWrite(reportPath, report.ToString());
             window.Close();
             Shutdown(0);

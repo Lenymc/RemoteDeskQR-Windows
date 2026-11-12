@@ -79,6 +79,7 @@ public partial class HomeView : UserControl
 
     // ================= 单击 =================
 
+    /// <summary>单击卡片：直接以「最大化连接」的方式连上（省得连上后再点一次顶栏）。</summary>
     private void OnCardsMouseUp(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || FindProfile(e.OriginalSource) is not { } profile)
@@ -86,7 +87,7 @@ public partial class HomeView : UserControl
             return;
         }
 
-        ConnectRequested?.Invoke(this, profile);
+        ConnectMaximizedRequested?.Invoke(this, profile);
         e.Handled = true;
     }
 
@@ -158,5 +159,143 @@ public partial class HomeView : UserControl
         }
     }
 
+    // ================= 卡片颜色 =================
+
+    /// <summary>预设色块：Tag 是 #RRGGBB，空 Tag 表示回到「自动」。</summary>
+    private void OnMenuCardColor(object sender, RoutedEventArgs e)
+    {
+        if (MenuProfile(sender) is not { } profile || sender is not MenuItem item)
+        {
+            return;
+        }
+
+        var hex = item.Tag as string ?? string.Empty;
+        profile.CardColor = CardColors.TryNormalize(hex, out var normalized) ? normalized : string.Empty;
+        SaveProfiles();
+    }
+
+    /// <summary>「更多颜色…」：走系统的取色对话框，选完照样写回 CardColor。</summary>
+    private void OnMenuCardColorMore(object sender, RoutedEventArgs e)
+    {
+        if (MenuProfile(sender) is not { } profile)
+        {
+            return;
+        }
+
+        using var dialog = new System.Windows.Forms.ColorDialog
+        {
+            FullOpen = true,
+            AnyColor = true,
+        };
+
+        if (CardColors.TryNormalize(profile.CardColorHex, out var current))
+        {
+            dialog.Color = System.Drawing.ColorTranslator.FromHtml(current);
+        }
+
+        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+        {
+            return;
+        }
+
+        profile.CardColor = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}";
+        SaveProfiles();
+    }
+
+    private void SaveProfiles()
+    {
+        if (DataContext is ViewModels.MainViewModel vm)
+        {
+            vm.Save();
+        }
+    }
+
     private void OnNewClick(object sender, RoutedEventArgs e) => CreateRequested?.Invoke(this, EventArgs.Empty);
+
+    // ================= 自检钩子 =================
+
+    /// <summary>
+    /// 自检用：弹出第一张卡片的右键菜单，并走一遍「卡片颜色 → 绿」，最后把颜色还原。
+    /// 颜色是真的写回配置的，所以结束时必须恢复成原值，别把自检的绿色留在用户数据里。
+    /// </summary>
+    internal string TestCardColorMenu()
+    {
+        if (Cards.Items.Count == 0
+            || Cards.ItemContainerGenerator.ContainerFromIndex(0) is not DependencyObject container
+            || FindDescendant<Border>(container) is not { } card
+            || card.ContextMenu is not { } menu)
+        {
+            return "CARD_MENU=false";
+        }
+
+        var colorMenu = menu.Items.OfType<MenuItem>()
+            .FirstOrDefault(m => (m.Header as string) == "卡片颜色");
+        var presets = colorMenu?.Items.OfType<MenuItem>().Count(m => m.Tag is string { Length: > 0 }) ?? 0;
+
+        // 菜单得先真的展开：子菜单项在独立弹出树里，没展开时拿不到 DataContext，
+        // 直接 RaiseEvent 会走到「找不到主机」的分支，等于什么都没改。
+        OpenMenu(card, menu, colorMenu);
+
+        var profile = card.DataContext as ConnectionProfile;
+        var before = profile?.CardColor ?? string.Empty;
+        var applied = "skipped";
+        var hexAfter = string.Empty;
+
+        if (profile is not null
+            && colorMenu?.Items.OfType<MenuItem>()
+                .FirstOrDefault(m => (m.Tag as string) == "#15803D") is { } green)
+        {
+            // 等价于用户点了这一项：走的是同一个 Click 处理器
+            green.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            applied = profile.CardColor;
+            hexAfter = profile.CardColorHex;
+
+            profile.CardColor = before;
+            SaveProfiles();
+        }
+
+        // 点完菜单会被关掉，重新展开一次，方便截图确认色块长什么样
+        OpenMenu(card, menu, colorMenu);
+
+        return string.Join('\n',
+            "CARD_MENU=True",
+            $"CARD_MENU_ITEMS={menu.Items.Count}",
+            $"CARD_COLOR_PRESETS={presets}",
+            $"CARD_COLOR_APPLIED={applied}",
+            $"CARD_COLOR_HEX={hexAfter}");
+    }
+
+    private static void OpenMenu(FrameworkElement card, ContextMenu menu, MenuItem? submenu)
+    {
+        menu.PlacementTarget = card;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+        menu.UpdateLayout();
+
+        if (submenu is not null)
+        {
+            submenu.IsSubmenuOpen = true;
+            menu.UpdateLayout();
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match)
+            {
+                return match;
+            }
+
+            if (FindDescendant<T>(child) is { } deeper)
+            {
+                return deeper;
+            }
+        }
+
+        return null;
+    }
 }

@@ -19,6 +19,7 @@ public sealed class ConnectionProfile : ObservableObject
     private string _loopbackAddress = string.Empty;
     private bool _savePasswordToCredentialStore;
     private bool _isRunning;
+    private string _cardColor = string.Empty;
     private ProxySettings _proxy = new();
     private RdpOptions _options = new();
 
@@ -33,8 +34,33 @@ public sealed class ConnectionProfile : ObservableObject
     public string Id
     {
         get => _id;
-        set => Set(ref _id, value);
+        set
+        {
+            if (Set(ref _id, value ?? string.Empty))
+            {
+                Raise(nameof(CardColorHex));
+            }
+        }
     }
+
+    /// <summary>
+    /// 首页九宫格卡片的背景色（#RRGGBB）。留空表示「自动」：按主机 Id 取一个稳定颜色。
+    /// </summary>
+    public string CardColor
+    {
+        get => _cardColor;
+        set
+        {
+            if (Set(ref _cardColor, value ?? string.Empty))
+            {
+                Raise(nameof(CardColorHex));
+            }
+        }
+    }
+
+    /// <summary>卡片实际用的背景色，直接绑到 Border.Background（WPF 会把 #RRGGBB 转成画刷）。</summary>
+    [JsonIgnore]
+    public string CardColorHex => CardColors.Resolve(_cardColor, _id);
 
     public string Name
     {
@@ -229,6 +255,7 @@ public sealed class ConnectionProfile : ObservableObject
         Raise(nameof(EffectiveLoopbackAddress));
         Raise(nameof(CredentialTarget));
         Raise(nameof(CredentialUserName));
+        Raise(nameof(CardColorHex));
     }
 
     public ConnectionProfile CloneAsNew(string newName)

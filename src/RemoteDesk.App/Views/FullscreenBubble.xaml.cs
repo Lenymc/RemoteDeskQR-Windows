@@ -50,7 +50,7 @@ public partial class FullscreenBubble : Window
     /// <summary>面板里点了「最小化」：把主窗口收到任务栏，会话本身不断。</summary>
     public event EventHandler? MinimizeRequested;
 
-    /// <summary>气泡不透明度被拖动（0.2 ~ 1.0），由主窗口负责记住。</summary>
+    /// <summary>气泡透明度被拖动（传出的是 alpha 系数 0.1 ~ 1.0），由主窗口负责记住。</summary>
     public event EventHandler<double>? OpacityChosen;
 
     /// <summary>选了固定分辨率（Width/Height 为 0 表示回到跟随窗口）。</summary>
@@ -288,18 +288,20 @@ public partial class FullscreenBubble : Window
 
     public void Note(string text) => PanelHint.Text = text;
 
-    // ================= 不透明度 =================
+    // ================= 透明度 =================
 
     private double _surfaceOpacity = 0.5;
     private bool _syncingOpacity;
 
     /// <summary>
+    /// 面板上给用户看的是「透明度」（0% 全不透明 ~ 90% 几乎看不见），内部存的仍是
+    /// alpha 系数 _surfaceOpacity = 1 - 透明度。
     /// 用 Background 的 alpha 调透明度，而不是设 Window/Border 的 Opacity：
     /// 整块 Opacity 会把面板/圆点一起压暗，只改表面画刷的 alpha 才能做到「背景更透、内容还清楚」。
     /// </summary>
     public void SetOpacity(double opacity)
     {
-        _surfaceOpacity = Math.Clamp(opacity, 0.2, 1.0);
+        _surfaceOpacity = Math.Clamp(opacity, 0.1, 1.0);
 
         var alpha = (byte)Math.Round(255 * _surfaceOpacity);
         Bubble.Background = new SolidColorBrush(Color.FromArgb(alpha, 0x10, 0x17, 0x1F));
@@ -307,14 +309,14 @@ public partial class FullscreenBubble : Window
         var edge = (byte)Math.Clamp(Math.Round(0x59 * (_surfaceOpacity / 0.5)), 0x1C, 0xFF);
         Bubble.BorderBrush = new SolidColorBrush(Color.FromArgb(edge, 0xFF, 0xFF, 0xFF));
 
-        var percent = (int)Math.Round(_surfaceOpacity * 100);
+        var transparency = (int)Math.Round((1 - _surfaceOpacity) * 100);
 
         // 代码回写滑杆时不要再反过来触发一次事件
         _syncingOpacity = true;
-        OpacitySlider.Value = percent;
+        OpacitySlider.Value = transparency;
         _syncingOpacity = false;
 
-        OpacityValue.Text = $"{percent}%";
+        OpacityValue.Text = $"{transparency}%";
     }
 
     private void OnOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -324,7 +326,7 @@ public partial class FullscreenBubble : Window
             return;
         }
 
-        SetOpacity(e.NewValue / 100.0);
+        SetOpacity(1 - e.NewValue / 100.0);
         OpacityChosen?.Invoke(this, _surfaceOpacity);
     }
 

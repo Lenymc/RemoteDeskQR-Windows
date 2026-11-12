@@ -1450,6 +1450,18 @@ public partial class MainWindow : Window
         return report;
     }
 
+    /// <summary>自检用：关掉当前打开的侧栏右键菜单。</summary>
+    internal void CloseSidebarMenuForTest()
+    {
+        if (SessionList.ContextMenu is { } menu)
+        {
+            menu.IsOpen = false;
+        }
+    }
+
+    /// <summary>自检用：弹首页卡片的右键菜单并试一次「卡片颜色」。</summary>
+    internal string TestHomeCardMenu() => _home.TestCardColorMenu();
+
     /// <summary>
     /// 自检用：走一次「右键 → 点『断开』」，确认菜单命令真的作用到了会话上。
     /// </summary>

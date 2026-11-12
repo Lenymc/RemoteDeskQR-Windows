@@ -20,7 +20,7 @@ internal sealed class UiState
     /// <summary>全屏气泡竖直位置，按屏幕高度的比例存，换显示器也能落在相对位置。</summary>
     public double BubbleTopRatio { get; set; } = 0.5;
 
-    /// <summary>气泡不透明度（0.2 ~ 1.0），在气泡面板里可调。</summary>
+    /// <summary>气泡的 alpha 系数（0.1 ~ 1.0，等于 1 - 面板上的透明度），在气泡面板里可调。</summary>
     public double BubbleOpacity { get; set; } = 0.5;
 
     // ---- 主窗口位置与尺寸 ----

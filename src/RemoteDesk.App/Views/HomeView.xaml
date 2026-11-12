@@ -4,10 +4,10 @@
              FontFamily="Microsoft YaHei UI, Segoe UI">
 
     <UserControl.Resources>
-        <!-- 主机卡片：白底细边，悬停时描边变蓝并轻微提亮阴影，点起来有反馈 -->
+        <!-- 主机卡片：纯色底 + 白色文字，悬停时描边变白，点起来有反馈。
+             背景色不在这里定，绑到每个主机的 CardColorHex（自填色或按 Id 自动分配）。 -->
         <Style x:Key="HostCard" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource CardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderBrush" Value="#33FFFFFF" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="8" />
             <Setter Property="Padding" Value="14,11" />
@@ -17,8 +17,7 @@
             <Setter Property="Cursor" Value="Hand" />
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                    <Setter Property="Background" Value="#F7FAFF" />
+                    <Setter Property="BorderBrush" Value="#F2F4F7" />
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -64,11 +63,79 @@
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <Border Style="{StaticResource HostCard}" Tag="{Binding}"
-                                ToolTip="单击连接这台主机；右键有更多操作">
+                                Background="{Binding CardColorHex}"
+                                ToolTip="单击直接以最大化连接；右键有更多操作">
                             <Border.ContextMenu>
                                 <ContextMenu Style="{StaticResource CardMenu}">
                                     <MenuItem Header="连接" Click="OnMenuConnect" />
                                     <MenuItem Header="最大化连接" Click="OnMenuConnectMaximized" />
+                                    <Separator />
+                                    <MenuItem Header="卡片颜色">
+                                        <MenuItem Header="自动（按主机随机）" Tag="" Click="OnMenuCardColor" />
+                                        <Separator />
+                                        <MenuItem Header="蓝" Tag="#1D4ED8" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#1D4ED8" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="靛" Tag="#4338CA" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#4338CA" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="紫" Tag="#6D28D9" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#6D28D9" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="品红" Tag="#A21CAF" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#A21CAF" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="玫红" Tag="#BE185D" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#BE185D" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="红" Tag="#B91C1C" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#B91C1C" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="橙" Tag="#C2410C" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#C2410C" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="琥珀" Tag="#B45309" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#B45309" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="绿" Tag="#15803D" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#15803D" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="青绿" Tag="#0F766E" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#0F766E" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="青" Tag="#0E7490" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#0E7490" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <MenuItem Header="石板灰" Tag="#334155" Click="OnMenuCardColor">
+                                            <MenuItem.Icon>
+                                                <Border Width="12" Height="12" CornerRadius="2" Background="#334155" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
+                                        <Separator />
+                                        <MenuItem Header="更多颜色…" Click="OnMenuCardColorMore" />
+                                    </MenuItem>
                                     <Separator />
                                     <MenuItem Header="断开" Click="OnMenuDisconnect" />
                                     <MenuItem Header="重新连接" Click="OnMenuReconnect" />
@@ -89,10 +156,10 @@
                                                  VerticalAlignment="Top">
                                             <Ellipse.Style>
                                                 <Style TargetType="Ellipse">
-                                                    <Setter Property="Fill" Value="#B6BDC8" />
+                                                    <Setter Property="Fill" Value="#A6FFFFFF" />
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                                                            <Setter Property="Fill" Value="#22C55E" />
+                                                            <Setter Property="Fill" Value="#86EFAC" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -101,12 +168,12 @@
 
                                         <TextBlock Text="{Binding DisplayTitle}" FontSize="13"
                                                    FontWeight="SemiBold"
-                                                   Foreground="{StaticResource TextBrush}"
+                                                   Foreground="#FFFFFF"
                                                    TextTrimming="CharacterEllipsis" MaxWidth="180" />
                                     </StackPanel>
 
                                     <TextBlock Text="运行中" FontSize="11" HorizontalAlignment="Right"
-                                               VerticalAlignment="Top" Foreground="#22C55E">
+                                               VerticalAlignment="Top" Foreground="#BBF7D0">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Setter Property="Visibility" Value="Collapsed" />
@@ -121,11 +188,11 @@
                                 </Grid>
 
                                 <TextBlock Grid.Row="1" Text="{Binding TargetEndpoint}" FontSize="12"
-                                           Margin="16,7,0,0" Foreground="{StaticResource SubTextBrush}"
+                                           Margin="16,7,0,0" Foreground="#E4EAF2"
                                            TextTrimming="CharacterEllipsis" />
 
                                 <TextBlock Grid.Row="2" Text="{Binding ProxySummary}" FontSize="11"
-                                           Margin="16,4,0,0" Foreground="#8A93A1"
+                                           Margin="16,4,0,0" Foreground="#CDD7E4"
                                            TextTrimming="CharacterEllipsis" />
                             </Grid>
                         </Border>
