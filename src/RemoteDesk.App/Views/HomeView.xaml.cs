@@ -265,8 +265,26 @@ public partial class HomeView : UserControl
             $"CARD_COLOR_HEX={hexAfter}");
     }
 
-    private static void OpenMenu(FrameworkElement card, ContextMenu menu, MenuItem? submenu)
+    /// <summary>自检用：把首页卡片上的右键菜单（含子菜单）收起来。</summary>
+    internal void CloseMenusForTest()
     {
+        if (Cards.Items.Count == 0
+            || Cards.ItemContainerGenerator.ContainerFromIndex(0) is not DependencyObject container
+            || FindDescendant<Border>(container) is not { } card
+            || card.ContextMenu is not { } menu)
+        {
+            return;
+        }
+
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            item.IsSubmenuOpen = false;
+        }
+
+        menu.IsOpen = false;
+    }
+
+    private static void OpenMenu(FrameworkElement card, ContextMenu menu, MenuItem? submenu)    {
         menu.PlacementTarget = card;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;

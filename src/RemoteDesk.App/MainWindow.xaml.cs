@@ -46,6 +46,16 @@ public partial class MainWindow : Window
 
         BuildConfigTab();
         BuildHomeTab();
+
+        // 左栏换一台主机，配置页标题就跟着换成「配置 · 主机名」
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ViewModels.MainViewModel.SelectedProfile))
+            {
+                UpdateConfigTabTitle();
+            }
+        };
+
         _vm.Log(TunnelLogLevel.Info, "就绪。左侧选会话，点「连接」即可在右侧标签页里打开桌面。");
         UpdateShellState();
 
@@ -1157,15 +1167,82 @@ public partial class MainWindow : Window
         _editor.OpenExternalRequested += OnOpenExternalRequested;
         ContentHost.Children.Add(_editor);
 
-        var header = CreateTabHeader("配置", closable: false,
-            onActivate: () => Activate(ConfigTabKey),
-            onClose: null);
-
-        _tabHeaders[ConfigTabKey] = header;
-        TabStrip.Children.Add(header.Container);
+        EnsureConfigTab();
     }
 
-    private TabHeader CreateTabHeader(string title, bool closable, Action onActivate, Action? onClose)
+    /// <summary>
+    /// 保证「配置」标签页在：它是可关闭的，被叉掉之后下次「编辑」/「新建」再挂回来，
+    /// 位置固定在「主页」右边第一格。
+    /// </summary>
+    private void EnsureConfigTab()
+    {
+        if (_tabHeaders.ContainsKey(ConfigTabKey))
+        {
+            return;
+        }
+
+        var header = CreateTabHeader("配置", closable: true,
+            onActivate: () => Activate(ConfigTabKey),
+            onClose: CloseConfigTab,
+            showDot: false,
+            closeTip: "关闭配置页");
+
+        _tabHeaders[ConfigTabKey] = header;
+
+        var index = _tabHeaders.TryGetValue(HomeTabKey, out var home)
+                    && TabStrip.Children.Contains(home.Container)
+            ? TabStrip.Children.IndexOf(home.Container) + 1
+            : 0;
+
+        TabStrip.Children.Insert(index, header.Container);
+        UpdateConfigTabTitle();
+    }
+
+    /// <summary>叉掉配置页：编辑器控件留在内存里，只是从标签栏摘下来。</summary>
+    private void CloseConfigTab()
+    {
+        if (!_tabHeaders.ContainsKey(ConfigTabKey))
+        {
+            return;
+        }
+
+        if (Equals(_activeKey, ConfigTabKey))
+        {
+            // 关掉正在看的页：优先切到某个会话，没有会话就回首页
+            Activate(_sessionViews.Keys.FirstOrDefault() ?? HomeTabKey);
+        }
+
+        CloseTabHeader(ConfigTabKey);
+        _editor.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>打开配置页并选中指定主机（侧栏右键「编辑」、首页「新建」都走这里）。</summary>
+    private void OpenConfigTab(ConnectionProfile profile)
+    {
+        _vm.SelectedProfile = profile;
+        EnsureConfigTab();
+        Activate(ConfigTabKey);
+    }
+
+    /// <summary>标签页标题跟着左栏选中的主机走：配置 · 主机名。</summary>
+    private void UpdateConfigTabTitle()
+    {
+        if (!_tabHeaders.TryGetValue(ConfigTabKey, out var header))
+        {
+            return;
+        }
+
+        var name = _vm.SelectedProfile?.DisplayTitle;
+        header.Label.Text = string.IsNullOrWhiteSpace(name) ? "配置" : $"配置 · {name}";
+    }
+
+    private TabHeader CreateTabHeader(
+        string title,
+        bool closable,
+        Action onActivate,
+        Action? onClose,
+        bool showDot = true,
+        string? closeTip = null)
     {
         var dot = new Ellipse
         {
@@ -1174,7 +1251,7 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 0, 7, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Fill = new SolidColorBrush(Color.FromRgb(0x9C, 0xA3, 0xAF)),
-            Visibility = closable ? Visibility.Visible : Visibility.Collapsed
+            Visibility = showDot ? Visibility.Visible : Visibility.Collapsed
         };
 
         var label = new TextBlock
@@ -1200,7 +1277,7 @@ public partial class MainWindow : Window
                 Margin = new Thickness(8, 0, 0, 0),
                 Style = (Style)FindResource("LinkButton"),
                 Foreground = (Brush)FindResource("SidebarSubTextBrush"),
-                ToolTip = "关闭此会话"
+                ToolTip = closeTip ?? "关闭此会话"
             };
             close.Click += (_, _) => onClose();
             panel.Children.Add(close);
@@ -1288,6 +1365,118 @@ public partial class MainWindow : Window
         }
     }
 
+    // ================= 侧栏拖动排序 =================
+
+    /// <summary>按下左键时的位置与命中的主机，用来判断「是点击还是拖动」。</summary>
+    private Point _dragOrigin;
+    private ConnectionProfile? _dragSource;
+
+    private void OnSessionListPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _dragOrigin = e.GetPosition(SessionList);
+        _dragSource = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject)
+            ?.DataContext as ConnectionProfile;
+    }
+
+    private void OnSessionListPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_dragSource is not { } source || e.LeftButton != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        // 超过 6px 才算拖动，否则单击选中的手感会被破坏
+        var now = e.GetPosition(SessionList);
+        if (Math.Abs(now.X - _dragOrigin.X) < 6 && Math.Abs(now.Y - _dragOrigin.Y) < 6)
+        {
+            return;
+        }
+
+        _dragSource = null;
+        DragDrop.DoDragDrop(SessionList, source, DragDropEffects.Move);
+    }
+
+    private void OnSessionListDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(typeof(ConnectionProfile))
+            ? DragDropEffects.Move
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnSessionListDrop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(typeof(ConnectionProfile)) is not ConnectionProfile dragged)
+        {
+            return;
+        }
+
+        // 落在某一项上就插到它的位置；落在空白处则不动
+        var target = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject)
+            ?.DataContext as ConnectionProfile;
+
+        MoveProfile(dragged, target);
+        e.Handled = true;
+    }
+
+    /// <summary>把 <paramref name="dragged"/> 挪到 <paramref name="target"/> 的位置，顺序变化立刻落盘。</summary>
+    internal void MoveProfile(ConnectionProfile dragged, ConnectionProfile? target)
+    {
+        if (target is null || ReferenceEquals(dragged, target))
+        {
+            return;
+        }
+
+        var from = _vm.Profiles.IndexOf(dragged);
+        var to = _vm.Profiles.IndexOf(target);
+        if (from < 0 || to < 0 || from == to)
+        {
+            return;
+        }
+
+        _vm.Profiles.Move(from, to);
+        _vm.SelectedProfile = dragged;
+        _vm.Save();
+    }
+
+    /// <summary>自检用：按索引挪一项，返回挪完之后的顺序。</summary>
+    internal string MoveProfileForTest(int from, int to)
+    {
+        if (from < 0 || to < 0 || from >= _vm.Profiles.Count || to >= _vm.Profiles.Count)
+        {
+            return "ORDER=out-of-range";
+        }
+
+        MoveProfile(_vm.Profiles[from], _vm.Profiles[to]);
+        return "ORDER=" + ProfileOrder;
+    }
+
+    /// <summary>侧栏当前的顺序（按显示名）。</summary>
+    internal string ProfileOrder => string.Join(",", _vm.Profiles.Select(p => p.DisplayTitle));
+
+    internal int ProfileCount => _vm.Profiles.Count;
+
+    /// <summary>自检用：按标题把顺序还原（拖动排序会落盘，测完得恢复原样）。</summary>
+    internal void RestoreProfileOrderForTest(string orderCsv)
+    {
+        var titles = orderCsv.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < titles.Length; i++)
+        {
+            if (_vm.Profiles.FirstOrDefault(p => p.DisplayTitle == titles[i]) is not { } want)
+            {
+                continue;
+            }
+
+            var at = _vm.Profiles.IndexOf(want);
+            if (at != i)
+            {
+                _vm.Profiles.Move(at, i);
+            }
+        }
+
+        _vm.Save();
+    }
+
     // ================= 侧栏右键菜单 =================
 
     /// <summary>右键落在哪一项上。null 表示点在空白处，不该弹菜单。</summary>
@@ -1347,8 +1536,16 @@ public partial class MainWindow : Window
         await ConnectFromHomeAsync(profile, maximize: true);
     }
 
-    private async void OnSessionMenuDisconnect(object sender, RoutedEventArgs e)
+    /// <summary>侧栏右键「编辑」：把配置页打开（关掉过就重新挂回来）并选中这台主机。</summary>
+    private void OnSessionMenuEdit(object sender, RoutedEventArgs e)
     {
+        if (_contextMenuTarget is { } profile)
+        {
+            OpenConfigTab(profile);
+        }
+    }
+
+    private async void OnSessionMenuDisconnect(object sender, RoutedEventArgs e)    {
         if (_contextMenuTarget is not { } profile)
         {
             return;
@@ -1459,8 +1656,44 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>自检用：把侧栏与首页卡片上的右键菜单都收起来。</summary>
+    internal void CloseAllMenusForTest()
+    {
+        CloseSidebarMenuForTest();
+        _home.CloseMenusForTest();
+    }
+
     /// <summary>自检用：弹首页卡片的右键菜单并试一次「卡片颜色」。</summary>
     internal string TestHomeCardMenu() => _home.TestCardColorMenu();
+
+    /// <summary>配置标签页当前是否挂在标签栏上。</summary>
+    internal bool ConfigTabOpen => _tabHeaders.ContainsKey(ConfigTabKey);
+
+    /// <summary>配置标签页的标题文本（应形如「配置 · 主机名」）。</summary>
+    internal string ConfigTabTitle =>
+        _tabHeaders.TryGetValue(ConfigTabKey, out var header) ? header.Label.Text : string.Empty;
+
+    /// <summary>自检用：关掉配置页再打开，确认可关闭且能挂回来。</summary>
+    internal string TestConfigTab()
+    {
+        var before = ConfigTabOpen;
+        var titleBefore = ConfigTabTitle;
+
+        CloseConfigTab();
+        var afterClose = ConfigTabOpen;
+
+        if (_vm.SelectedProfile is { } profile)
+        {
+            OpenConfigTab(profile);
+        }
+
+        return string.Join('\n',
+            "CONFIG_TAB_BEFORE=" + before,
+            "CONFIG_TAB_AFTER_CLOSE=" + afterClose,
+            "CONFIG_TAB_AFTER_OPEN=" + ConfigTabOpen,
+            "CONFIG_TAB_TITLE_BEFORE=" + titleBefore,
+            "CONFIG_TAB_TITLE_AFTER=" + ConfigTabTitle);
+    }
 
     /// <summary>
     /// 自检用：走一次「右键 → 点『断开』」，确认菜单命令真的作用到了会话上。
@@ -1640,6 +1873,12 @@ public partial class MainWindow : Window
         {
             header.Label.Text = profile.DisplayTitle;
         }
+
+        // 改的正好是配置页正在编辑的那台，标题里的主机名也要跟着改
+        if (Equals(_vm.SelectedProfile, profile))
+        {
+            UpdateConfigTabTitle();
+        }
     }
 
     private void UpdateTabDot(ConnectionProfile profile)
@@ -1737,9 +1976,13 @@ public partial class MainWindow : Window
             {
                 Activate(next);
             }
-            else
+            else if (_tabHeaders.ContainsKey(ConfigTabKey))
             {
                 Activate(ConfigTabKey);
+            }
+            else
+            {
+                Activate(HomeTabKey);
             }
         }
         else
@@ -1792,9 +2035,8 @@ public partial class MainWindow : Window
     {
         var profile = _vm.CreateNewProfile();
         _vm.Profiles.Add(profile);
-        _vm.SelectedProfile = profile;
+        OpenConfigTab(profile);
         _vm.Save();
-        Activate(ConfigTabKey);
         _vm.Log(TunnelLogLevel.Info, $"已新建连接「{profile.Name}」，请填写目标地址与代理信息。");
     }
 

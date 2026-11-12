@@ -975,6 +975,22 @@ public partial class App : Application
             report.AppendLine(
                 $"SCREENSHOT_CARD_MENU={CaptureScreen(window, Path.ChangeExtension(reportPath, ".card.png"))}");
 
+            // 配置页可关闭：叉掉再「编辑」挂回来，标题应带主机名
+            window.CloseAllMenusForTest();
+            await Task.Delay(300);
+            report.AppendLine(window.TestConfigTab());
+            await Task.Delay(300);
+            report.AppendLine(
+                $"SCREENSHOT_CONFIG_TAB={CaptureScreen(window, Path.ChangeExtension(reportPath, ".config.png"))}");
+
+            // 侧栏拖动排序：挪动再还原，顺带确认顺序落到了配置里
+            var orderBefore = window.ProfileOrder;
+            report.AppendLine($"ORDER_BEFORE={orderBefore}");
+            report.AppendLine(window.MoveProfileForTest(0, window.ProfileCount - 1));
+            report.AppendLine($"ORDER_AFTER={window.ProfileOrder}");
+            window.RestoreProfileOrderForTest(orderBefore);
+            report.AppendLine($"ORDER_RESTORED={window.ProfileOrder}");
+
             TryWrite(reportPath, report.ToString());
             window.Close();
             Shutdown(0);
