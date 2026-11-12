@@ -92,7 +92,7 @@
             <!-- ===== 目标 ===== -->
             <TabItem Header="目标">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="6,10,16,16">
+                    <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="连接名称" Style="{StaticResource FieldLabel}" />
                         <TextBox Width="440" HorizontalAlignment="Left"
                                  Text="{Binding SelectedProfile.Name, UpdateSourceTrigger=PropertyChanged}" />
@@ -160,7 +160,7 @@
             <!-- ===== 代理 ===== -->
             <TabItem Header="代理">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="6,10,16,16">
+                    <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
                         <ComboBox Width="440" HorizontalAlignment="Left"
                                   ItemsSource="{Binding ProxyTypeOptions}"
@@ -229,7 +229,7 @@
             <!-- ===== 显示 ===== -->
             <TabItem Header="显示">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="6,10,16,16">
+                    <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="远程桌面分辨率" Style="{StaticResource FieldLabel}" />
                         <Grid Width="220" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
@@ -271,7 +271,7 @@
             <!-- ===== 重定向 ===== -->
             <TabItem Header="重定向">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="6,10,16,16">
+                    <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="设备与资源" Style="{StaticResource SectionTitle}" />
                         <CheckBox Content="剪贴板" IsChecked="{Binding SelectedProfile.Options.RedirectClipboard}" />
                         <CheckBox Content="打印机" IsChecked="{Binding SelectedProfile.Options.RedirectPrinters}" />
@@ -301,7 +301,7 @@
             <!-- ===== 高级 ===== -->
             <TabItem Header="高级">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="6,10,16,16">
+                    <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="安全" Style="{StaticResource SectionTitle}" />
                         <CheckBox Content="忽略服务器证书不匹配（经隧道连接时建议开启）"
                                   IsChecked="{Binding SelectedProfile.Options.IgnoreServerCertificate}" />
