@@ -148,16 +148,18 @@
     </Window.Resources>
 
     <Grid x:Name="Root">
-        <!-- 气泡本体：贴边的小半圆，里面一颗静止圆点，只是「这里可以点」的把手。
-             原来还会每 10 秒展开成胶囊刷一次延迟，太干扰视线，已去掉。 -->
+        <!-- 气泡本体：贴边的小半圆，里面一颗静止圆点，只是「这里可以点」的把手，同时兼作延迟指示灯。
+             手势：单击最小化、双击切换、右键弹面板、按住拖动。 -->
         <Border x:Name="Bubble" Height="30" HorizontalAlignment="Left" VerticalAlignment="Center"
                 CornerRadius="15" Background="#8010171F" BorderBrush="#59FFFFFF" BorderThickness="1"
                 Margin="0,0,-15,0"
                 MouseLeftButtonDown="OnBubbleMouseDown" MouseMove="OnBubbleMouseMove"
-                MouseLeftButtonUp="OnBubbleMouseUp"
-                Cursor="SizeAll" ToolTip="拖动可移动；单击打开显示设置">
+                MouseLeftButtonUp="OnBubbleMouseUp" MouseRightButtonUp="OnBubbleMouseRightUp"
+                Cursor="SizeAll" ToolTip="单击最小化，双击切换，右键设置，按住可拖动">
             <Grid>
+                <!-- 气泡背景现在是主机卡片的颜色，圆点加一圈暗描边，浅色底上也不会糊掉 -->
                 <Ellipse x:Name="QualityDot" Width="6" Height="6" Fill="#C6CEDA"
+                         Stroke="#66000000" StrokeThickness="1"
                          HorizontalAlignment="Left" Margin="5,0,0,0" VerticalAlignment="Center" />
             </Grid>
         </Border>
@@ -169,8 +171,10 @@
                     CornerRadius="10" Padding="12,11">
                 <StackPanel>
                     <Grid>
-                        <TextBlock Text="远端画面" FontSize="12" FontWeight="SemiBold"
-                                   Foreground="#E8EAED" VerticalAlignment="Center" />
+                        <!-- 多主机时面板要能看出自己属于哪台：标题就是主机名 -->
+                        <TextBlock x:Name="PanelTitle" Text="远端画面" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="#E8EAED" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" MaxWidth="130" />
                         <TextBlock x:Name="PanelLatency" Text="" FontSize="11"
                                    Foreground="#96A0B0" HorizontalAlignment="Right"
                                    VerticalAlignment="Center" />

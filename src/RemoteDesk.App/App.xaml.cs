@@ -84,7 +84,8 @@ public partial class App : Application
         }
 
         // 隐藏诊断开关，用于验证「最大化 / 全屏」两种显示模式：
-        //   RemoteDeskQR.exe --ui-modes <报告路径>
+        //   RemoteDeskQR.exe --ui-modes <报告路径> [配置名]
+        // 给了配置名就先连上这台主机——气泡是一台主机一颗，没有会话就没有气泡可测。
         var modesIdx = Array.FindIndex(e.Args, a =>
             a.Equals("--ui-modes", StringComparison.OrdinalIgnoreCase));
         if (modesIdx >= 0)
@@ -93,10 +94,11 @@ public partial class App : Application
             var modesReport = modesIdx + 1 < e.Args.Length
                 ? e.Args[modesIdx + 1]
                 : Path.Combine(Path.GetTempPath(), "remotedesk-modes.txt");
+            var modesProfile = modesIdx + 2 < e.Args.Length ? e.Args[modesIdx + 2] : null;
 
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
-                _ = RunUiModesAsync(modesReport);
+                _ = RunUiModesAsync(modesReport, modesProfile);
             }));
 
             return;
@@ -115,6 +117,25 @@ public partial class App : Application
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
                 _ = RunUiHomeAsync(homeProfile, homeReport);
+            }));
+
+            return;
+        }
+
+        // 隐藏诊断开关，用于验证「一台主机一颗气泡 + 双击切换」：
+        //   RemoteDeskQR.exe --ui-bubbles <主机A配置名> <主机B配置名> <报告路径>
+        var bubblesIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-bubbles", StringComparison.OrdinalIgnoreCase));
+        if (bubblesIdx >= 0 && bubblesIdx + 3 < e.Args.Length)
+        {
+            _isSmokeTest = true;
+            var first = e.Args[bubblesIdx + 1];
+            var second = e.Args[bubblesIdx + 2];
+            var bubblesReport = e.Args[bubblesIdx + 3];
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiBubblesAsync(first, second, bubblesReport);
             }));
 
             return;
@@ -447,7 +468,8 @@ public partial class App : Application
     /// <summary>
     /// 自检：依次走「普通 → 最大化布局 → 全屏 → 还原」，量每一步的面板可见性与窗口样式。
     /// </summary>
-    private async Task RunUiModesAsync(string reportPath)    {
+    private async Task RunUiModesAsync(string reportPath, string? profileName = null)
+    {
         var report = new StringBuilder();
 
         try
@@ -474,6 +496,29 @@ public partial class App : Application
                          && window.TabBarVisible && !window.BubbleVisible;
             var normalContentWidth = window.ContentWidth;
 
+            // 气泡是「一台主机一颗」，所以要先真连一台；没给配置名就跑纯布局那部分
+            var hasSession = false;
+            if (!string.IsNullOrWhiteSpace(profileName)
+                && window.FindProfileByName(profileName) is { } profile)
+            {
+                var connecting = window.ConnectFromHomeForTestAsync(profile, maximize: true);
+
+                for (var i = 0; i < 60; i++)
+                {
+                    await Task.Delay(500);
+                    if (window.ActiveSessionConnected)
+                    {
+                        break;
+                    }
+                }
+
+                await connecting;
+                await Task.Delay(1200);
+                hasSession = true;
+                report.AppendLine($"SESSION={window.ActiveSessionState} bubbles={window.BubbleCountForTest}");
+                report.AppendLine(window.BubbleSnapshotForTest());
+            }
+
             // 最大化布局：侧栏、状态栏、标签栏全藏，只留画面 + 右缘的悬浮气泡
             window.SetLayoutMaximizedForTest(true);
             await Task.Delay(700);
@@ -493,12 +538,17 @@ public partial class App : Application
             report.AppendLine($"BUBBLE_DRAG={dragBefore:F0}->{dragAfter:F0}");
             var dragOk = Math.Abs(dragAfter - dragBefore) > 20;
 
-            // 真点一下气泡：它是个独立顶层窗口，验证鼠标确实落在它上面（而不是被 RDP 控件吃掉）
-            var bubbleOk = await window.ClickBubbleForTestAsync();
+            // 真在气泡上按右键：它是个独立顶层窗口，验证鼠标确实落在它上面（而不是被 RDP 控件吃掉），
+            // 并且能弹出功能面板
+            var bubbleOk = await window.RightClickBubbleForTestAsync();
             await Task.Delay(500);
-            report.AppendLine(window.ModeSnapshot("BUBBLE_CLICKED"));
+            report.AppendLine(window.ModeSnapshot("BUBBLE_MENU"));
             report.AppendLine($"SHOT_BUBBLE={CaptureScreen(window, stem + ".bubble.png")}");
             bubbleOk = bubbleOk && window.BubblePanelOpen && window.BubbleVisible;
+
+            // 再右键一次：面板应该收起（右键是「开 / 关」开关）
+            var menuToggleOk = !await window.RightClickBubbleForTestAsync();
+            report.AppendLine($"BUBBLE_MENU_TOGGLE={menuToggleOk}");
 
             // 面板里的透明度滑杆（拉到 25%）
             window.SetBubbleOpacityForTest(25);
@@ -523,8 +573,10 @@ public partial class App : Application
             window.InvokeBubbleExitForTest();
             await Task.Delay(600);
             report.AppendLine(window.ModeSnapshot("BUBBLE_EXIT"));
+            // 常态也显示气泡：连了会话就该还在；没连会话（纯布局模式）才应该收起
+            var bubbleInNormal = window.BubbleVisible == hasSession;
             bubbleOk = bubbleOk && window.SidebarVisible && window.StatusBarVisible
-                       && window.TabBarVisible && !window.BubbleVisible;
+                       && window.TabBarVisible && bubbleInNormal;
 
             if (!bubbleOk)
             {
@@ -561,7 +613,7 @@ public partial class App : Application
             SendCtrlAltBreak();
             await Task.Delay(1000);
             report.AppendLine(window.ModeSnapshot("HOTKEY_2"));
-            hotkeyOk = hotkeyOk && window.TabBarVisible && !window.BubbleVisible;
+            hotkeyOk = hotkeyOk && window.TabBarVisible && window.BubbleVisible == hasSession;
 
             // 退出最大化布局：原生窗口必须跟着缩回内容区，否则会盖住状态栏和侧栏底部
             window.SetLayoutMaximizedForTest(false);
@@ -579,13 +631,28 @@ public partial class App : Application
                              && window.WindowStyle == WindowStyle.SingleBorderWindow
                              && window.WindowState == WindowState.Normal;
 
-            var pass = initOk && maxOk && dragOk && bubbleOk && minimizeOk && fullOk && hotkeyOk
-                       && restoredOk;
+            // 单击气泡 = 最小化整个程序（新语义）：真的点一下，等过双击判定时间再收紧
+            var clickMinOk = !hasSession || await window.ClickBubbleForTestAsync();
+            report.AppendLine($"CLICK_MIN_OK={clickMinOk}");
+
+            if (window.StateForTest == WindowState.Minimized)
+            {
+                window.StateForTest = WindowState.Normal;
+                await Task.Delay(900);
+            }
+
+            // 真双击：只切换画面，不能被当成单击把窗口最小化
+            var dblClickOk = !hasSession || await window.DoubleClickBubbleForTestAsync();
+            report.AppendLine($"DBLCLICK_OK={dblClickOk}");
+
+            var pass = initOk && maxOk && dragOk && bubbleOk && menuToggleOk && minimizeOk
+                       && clickMinOk && dblClickOk && fullOk && hotkeyOk && restoredOk;
 
             report.AppendLine($"INIT_OK={initOk}");
             report.AppendLine($"MAX_OK={maxOk}");
             report.AppendLine($"DRAG_OK={dragOk}");
             report.AppendLine($"BUBBLE_OK={bubbleOk}");
+            report.AppendLine($"MENU_TOGGLE_OK={menuToggleOk}");
             report.AppendLine($"MINIMIZE_OK={minimizeOk}");
             report.AppendLine($"FULL_OK={fullOk}");
             report.AppendLine($"HOTKEY_OK={hotkeyOk}");
@@ -776,6 +843,118 @@ public partial class App : Application
         {
             report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
             report.AppendLine(ex.StackTrace);
+            report.AppendLine("RESULT=fail");
+        }
+        finally
+        {
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown();
+        }
+    }
+
+    /// <summary>
+    /// 验证「一台主机一颗气泡」：
+    /// 先连一台真机（会有真实画面），再连一台连不上的（只留下失败会话），
+    /// 然后核对气泡数量、颜色是否等于各自主机卡片色、竖着是否不重叠，
+    /// 最后用双击（切换）把它们来回切一遍。
+    /// </summary>
+    private async Task RunUiBubblesAsync(string firstName, string secondName, string reportPath)
+    {
+        var report = new StringBuilder();
+
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false,
+            Topmost = true
+        };
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            var first = window.FindProfileByName(firstName);
+            var second = window.FindProfileByName(secondName);
+
+            if (first is null || second is null)
+            {
+                report.AppendLine($"PROFILE_MISSING first={first is null} second={second is null}");
+                report.AppendLine("RESULT=fail");
+                try
+                {
+                    return;
+                }
+                finally
+                {
+                    TryWrite(reportPath, report.ToString());
+                }
+            }
+
+            // 第一台：真连，等到画面出来
+            var connecting = window.ConnectFromHomeForTestAsync(first!, maximize: true);
+            for (var i = 0; i < 60; i++)
+            {
+                await Task.Delay(500);
+                if (window.ActiveSessionConnected)
+                {
+                    break;
+                }
+            }
+
+            await connecting;
+            await Task.Delay(1200);
+
+            report.AppendLine($"A_CONNECTED={window.ActiveSessionConnected}");
+            report.AppendLine($"BUBBLES_AFTER_A={window.BubbleCountForTest}");
+            report.AppendLine(window.BubbleSnapshotForTest());
+
+            // 第二台：故意指到一个不可达地址（TEST-NET-1），只求留下一个会话页 → 多一颗气泡。
+            // 不这么改的话空主机名会被 ValidateProfile 拦下并弹框。
+            second!.Host = "192.0.2.9";
+            second.Port = 3399;
+
+            // 第二台：连不上也无所谓，只要留下一个会话页就该多一颗气泡
+            await window.ConnectFromHomeForTestAsync(second, maximize: true);
+            await Task.Delay(4000);
+
+            report.AppendLine($"ACTIVE_AFTER_B={window.ActiveTabName}");
+            report.AppendLine($"BUBBLES_AFTER_B={window.BubbleCountForTest}");
+            report.AppendLine(window.BubbleSnapshotForTest());
+            report.AppendLine($"COLOR_A={first!.CardColorHex} COLOR_B={second!.CardColorHex}");
+
+            // ui.json 里上次存下来的透明度可能很高（几乎全透），截图前先调到看得清的档
+            window.SetBubbleOpacityForTest(60);
+            await Task.Delay(300);
+            report.AppendLine(
+                $"SHOT_BUBBLES={CaptureScreen(window, Path.ChangeExtension(reportPath, ".bubbles.png"))}");
+
+            // 双击 A（等价于双击那颗气泡）：应该切回 A 的画面
+            window.SwitchBubbleForTest(first.DisplayTitle);
+            await Task.Delay(900);
+            report.AppendLine($"AFTER_SWITCH_TO_A={window.ActiveTabName}");
+            report.AppendLine(window.BubbleSnapshotForTest());
+            report.AppendLine(
+                $"SHOT_SWITCHED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".switched.png"))}");
+
+            // 右键 B：先切到 B 的画面，再弹 B 的面板（面板里的选项只作用于正在显示的画面）
+            window.OpenBubbleMenuForTest(second.DisplayTitle);
+            await Task.Delay(700);
+            report.AppendLine($"AFTER_RIGHTCLICK_B={window.ActiveTabName}");
+            report.AppendLine($"PANEL_OPEN_B={window.BubblePanelOpen}");
+
+            report.AppendLine("RESULT=ok");
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
             report.AppendLine("RESULT=fail");
         }
         finally

@@ -86,7 +86,7 @@ public partial class MainWindow : Window
             if (WindowState == WindowState.Minimized)
             {
                 StopLatencyWatch();
-                _bubble?.HideBubble();
+                HideAllBubbles();
             }
             else
             {
@@ -249,7 +249,21 @@ public partial class MainWindow : Window
     private bool _layoutMaximized;
     private bool _fullscreen;
     private int _hotkeyCount;
-    private FullscreenBubble? _bubble;
+
+    /// <summary>
+    /// 一个已连接的会话一颗气泡（key = 配置），竖着排在内容区右缘。
+    /// 颜色取自该主机在首页九宫格上的卡片色，双击某颗就切到那台主机的画面。
+    /// </summary>
+    private readonly Dictionary<ConnectionProfile, FullscreenBubble> _bubbles = new();
+
+    /// <summary>两颗气泡之间的竖直间距。</summary>
+    private const double BubbleGap = 8;
+
+    /// <summary>当前显示的那台主机的气泡；没有（首页/配置页）就是 null。</summary>
+    private FullscreenBubble? ActiveBubble =>
+        _activeKey is ConnectionProfile active && _bubbles.TryGetValue(active, out var bubble)
+            ? bubble
+            : null;
 
     /// <summary>气泡圆点的延迟指示灯：每 10 秒静默探一次，只改圆点颜色、不弹任何提示。</summary>
     private DispatcherTimer? _latencyWatch;
@@ -645,8 +659,10 @@ public partial class MainWindow : Window
     }
 
     // ================= 常态 / 最大化 / 全屏共用的悬浮气泡 =================
-    // 三种状态都贴着内容区右缘显示，形态一致：被边缘裁掉一半的半圆。
-    // 单击弹出显示设置，可以改分辨率、颜色深度，也能一键全屏 / 恢复常态 / 最小化。
+    // 每个会话一颗，竖着贴在内容区右缘，形态一致：被边缘裁掉一半的半圆。
+    // 颜色 = 这台主机在首页九宫格卡片上的颜色，这样右侧一串和首页贴片对得上。
+    // 单击当前这颗开/关设置面板（改分辨率、颜色深度、全屏/恢复/最小化），
+    // 双击任意一颗直接切到那台主机的画面。
     // 只有「当前标签就是一个会话」时才露出来：首页、配置页没有远端画面，
     // 气泡上的分辨率、颜色深度没有作用对象。
 
@@ -657,38 +673,41 @@ public partial class MainWindow : Window
         var wanted = modeActive
                      || (_activeKey is ConnectionProfile && WindowState != WindowState.Minimized);
 
+        // 新开的会话配一颗新气泡；关掉的会话，它的气泡也得跟着消失
+        EnsureBubbles();
+        PruneBubbles();
+
         if (!wanted)
         {
             HideBubble(save: true);
             return;
         }
 
-        if (_bubble is null)
+        foreach (var (profile, bubble) in _bubbles)
         {
-            _bubble = new FullscreenBubble { Owner = this };
-            _bubble.LatencyProbe = ProbeLatencyAsync;
-            _bubble.RestoreRequested += (_, _) => RestoreToNormal();
-            _bubble.FullscreenRequested += (_, _) => EnterFullscreen();
-            _bubble.MinimizeRequested += (_, _) => MinimizeMainWindow();
-            _bubble.ResolutionChosen += async (_, size) => await ApplyResolutionAsync(size);
-            _bubble.ColorDepthChosen += async (_, depth) => await ApplyColorDepthAsync(depth);
-            _bubble.OpacityChosen += (_, value) =>
-            {
-                _uiState.BubbleOpacity = value;
+            var isActive = Equals(_activeKey, profile);
+            var connected = _sessionViews.TryGetValue(profile, out var view)
+                            && view.Session is { State: RemoteSessionState.Connected };
 
-                if (!SuppressConfigSave)
-                {
-                    _uiState.Save();
-                }
-            };
-            _bubble.SetOpacity(_uiState.BubbleOpacity);
+            bubble.SetOpacity(_uiState.BubbleOpacity);
+            bubble.SetHost(profile.DisplayTitle, profile.CardColorHex);
+            bubble.SetActive(isActive);
+            bubble.SetTopmost(modeActive);
+            bubble.SetMode(_fullscreen, _layoutMaximized, canFullscreen: isActive && connected);
+            bubble.SyncOptions(profile.Options.DynamicResolution,
+                profile.Options.DesktopWidth, profile.Options.DesktopHeight,
+                profile.Options.ColorDepth);
+
+            // 掉线的那颗先把圆点转灰，别一直挂着上一个绿色
+            if (!connected)
+            {
+                bubble.ApplyLatencyDot(null);
+            }
+
+            bubble.ShowBubble();
         }
 
-        _bubble.SetTopmost(modeActive);
-        _bubble.SetMode(_fullscreen, _layoutMaximized, HasConnectedSession);
-        SyncBubbleOptions();
-        _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio);
-        _bubble.ShowBubble();
+        LayoutBubbles();
 
         // 圆点颜色要反映实时延迟：有连上的会话就开始 10 秒一次的静默探测
         if (HasConnectedSession)
@@ -698,26 +717,224 @@ public partial class MainWindow : Window
         else
         {
             StopLatencyWatch();
-            _bubble.ApplyLatency(null);
         }
 
         // 模式刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RepositionBubble));
     }
 
-    /// <summary>收起气泡，顺手把它拖出来的位置记进 ui.json。</summary>
-    private void HideBubble(bool save)
+    /// <summary>每个已开的会话配一颗气泡；建过就复用，状态（颜色/是否当前）由调用方刷。</summary>
+    private void EnsureBubbles()
     {
-        StopLatencyWatch();
+        foreach (var profile in _sessionViews.Keys)
+        {
+            if (_bubbles.ContainsKey(profile))
+            {
+                continue;
+            }
 
-        if (_bubble is not { IsVisible: true } closing)
+            _bubbles[profile] = CreateBubble(profile);
+        }
+    }
+
+    private FullscreenBubble CreateBubble(ConnectionProfile profile)
+    {
+        var bubble = new FullscreenBubble { Owner = this };
+
+        // 每颗气泡探自己的主机，圆点颜色才代表自己那条链路
+        bubble.LatencyProbe = () => ProbeLatencyAsync(profile);
+
+        bubble.ClickRequested += (_, _) => MinimizeMainWindow();
+        bubble.MenuRequested += (_, _) => OnBubbleMenu(profile);
+        bubble.SwitchRequested += (_, _) => OnBubbleSwitch(profile);
+        bubble.PositionChanged += (_, _) => OnBubbleMoved(profile);
+        bubble.RestoreRequested += (_, _) => RestoreToNormal();
+        bubble.FullscreenRequested += (_, _) => EnterFullscreen();
+        bubble.MinimizeRequested += (_, _) => MinimizeMainWindow();
+        bubble.ResolutionChosen += async (_, size) => await ApplyResolutionAsync(size);
+        bubble.ColorDepthChosen += async (_, depth) => await ApplyColorDepthAsync(depth);
+        bubble.OpacityChosen += (_, value) =>
+        {
+            _uiState.BubbleOpacity = value;
+
+            // 一条滑杆调所有气泡，免得一串里深浅不一
+            foreach (var other in _bubbles.Values)
+            {
+                other.SetOpacity(value);
+            }
+
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+        };
+
+        bubble.SetOpacity(_uiState.BubbleOpacity);
+        bubble.SetHost(profile.DisplayTitle, profile.CardColorHex);
+        bubble.Note("单击最小化 · 双击切换主机 · 右键打开设置 · Ctrl+Alt+Break 退出");
+
+        return bubble;
+    }
+
+    /// <summary>会话已经关掉的气泡：收起来并从字典里摘掉。</summary>
+    private void PruneBubbles()
+    {
+        foreach (var profile in _bubbles.Keys.ToList())
+        {
+            if (_sessionViews.ContainsKey(profile))
+            {
+                continue;
+            }
+
+            _bubbles[profile].HideBubble();
+            _bubbles.Remove(profile);
+        }
+    }
+
+    /// <summary>右侧那串气泡，顺序跟侧栏 / 首页一致。</summary>
+    private List<FullscreenBubble> OrderedBubbles()
+    {
+        var ordered = new List<FullscreenBubble>();
+        var seen = new HashSet<FullscreenBubble>();
+
+        foreach (var profile in _vm.Profiles)
+        {
+            if (_bubbles.TryGetValue(profile, out var bubble) && seen.Add(bubble))
+            {
+                ordered.Add(bubble);
+            }
+        }
+
+        // 理论上不会有落在 Profiles 之外的，兜一下免得气泡看不见
+        foreach (var bubble in _bubbles.Values)
+        {
+            if (seen.Add(bubble))
+            {
+                ordered.Add(bubble);
+            }
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
+    /// 把这一串气泡按「整串居中在记住的比例位置」排好：颗数变了、屏幕变了都调它。
+    /// 整串放不下时会整体夹回内容区，不会露出半颗。
+    /// </summary>
+    private void LayoutBubbles()
+    {
+        var ordered = OrderedBubbles();
+        if (ordered.Count == 0)
         {
             return;
         }
 
-        closing.HideBubble();
-        _uiState.BubbleOnLeft = !closing.OnRight;
-        _uiState.BubbleTopRatio = closing.TopRatio;
+        var rect = ContentBounds();
+        var onRight = !_uiState.BubbleOnLeft;
+        var diameter = FullscreenBubble.Diameter;
+        var step = diameter + BubbleGap;
+        var total = ordered.Count * diameter + (ordered.Count - 1) * BubbleGap;
+
+        var anchorY = rect.Top + Math.Clamp(_uiState.BubbleTopRatio, 0.02, 0.98) * rect.Height;
+        var minCenter = rect.Top + total / 2;
+        var maxCenter = rect.Bottom - total / 2;
+
+        var centerY = maxCenter > minCenter
+            ? Math.Clamp(anchorY, minCenter, maxCenter)
+            : rect.Top + rect.Height / 2;
+
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var y = centerY - total / 2 + diameter / 2 + i * step;
+            var ratio = (y - rect.Top) / Math.Max(1, rect.Height);
+            ordered[i].Place(rect, onRight, ratio);
+        }
+    }
+
+    /// <summary>收起所有气泡（最小化 / 切到首页时用），位置已经记在 ui.json 里了。</summary>
+    private void HideAllBubbles()
+    {
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.HideBubble();
+        }
+    }
+
+    private void CloseAllBubblePanels()
+    {
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.ClosePanel();
+        }
+    }
+
+    /// <summary>
+    /// 右键气泡：弹出这颗气泡的功能面板。按的不是当前显示的那台时先切过去，
+    /// 否则面板里的分辨率/色深会落到别人身上。
+    /// </summary>
+    private void OnBubbleMenu(ConnectionProfile profile)
+    {
+        if (!Equals(_activeKey, profile) && _sessionViews.ContainsKey(profile))
+        {
+            Activate(profile);
+            _bubbles[profile].ShowBubble();
+        }
+
+        if (_bubbles.TryGetValue(profile, out var bubble))
+        {
+            bubble.TogglePanel();
+        }
+    }
+
+    /// <summary>双击气泡：切到这台主机的画面，并把别处的面板都收起来。</summary>
+    private void OnBubbleSwitch(ConnectionProfile profile)
+    {
+        if (_sessionViews.ContainsKey(profile))
+        {
+            Activate(profile);
+            _bubbles[profile].ShowBubble();
+        }
+
+        CloseAllBubblePanels();
+        UpdateFloatingBubble();
+    }
+
+    /// <summary>某颗气泡被拖动了：换算成整串的锚点位置，重排 + 落盘。</summary>
+    private void OnBubbleMoved(ConnectionProfile profile)
+    {
+        if (!_bubbles.TryGetValue(profile, out var moved))
+        {
+            return;
+        }
+
+        var ordered = OrderedBubbles();
+        var index = ordered.IndexOf(moved);
+        if (index < 0)
+        {
+            return;
+        }
+
+        var rect = ContentBounds();
+        var stepRatio = (FullscreenBubble.Diameter + BubbleGap) / Math.Max(1, rect.Height);
+        var offset = (index - (ordered.Count - 1) / 2.0) * stepRatio;
+
+        _uiState.BubbleTopRatio = Math.Clamp(moved.TopRatio - offset, 0.02, 0.98);
+        _uiState.BubbleOnLeft = !moved.OnRight;
+
+        if (!SuppressConfigSave)
+        {
+            _uiState.Save();
+        }
+
+        LayoutBubbles();
+    }
+
+    /// <summary>收起气泡，顺手把位置记进 ui.json。</summary>
+    private void HideBubble(bool save)
+    {
+        StopLatencyWatch();
+        CloseAllBubblePanels();
+        HideAllBubbles();
 
         if (save && !SuppressConfigSave)
         {
@@ -725,14 +942,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RepositionBubble()
-    {
-        if (_bubble is { IsVisible: true } bubble)
-        {
-            // 用气泡自己记住的锚点，别用 _uiState：用户这一次刚拖过还没保存
-            bubble.Place(ContentBounds(), bubble.OnRight, bubble.TopRatio);
-        }
-    }
+    private void RepositionBubble() => LayoutBubbles();
 
     /// <summary>内容区在屏幕坐标系里的矩形（DIP）。气泡贴着它的右缘。</summary>
     private Rect ContentBounds()
@@ -779,18 +989,13 @@ public partial class MainWindow : Window
     private void MinimizeMainWindow()
     {
         StopLatencyWatch();
-        _bubble?.HideBubble();
+        HideAllBubbles();
         WindowState = WindowState.Minimized;
     }
 
-    /// <summary>沿当前路径测一次连接延迟（走同一个代理，不含 RDP 协商）。</summary>
-    private async Task<int?> ProbeLatencyAsync()
+    /// <summary>沿这台主机自己的路径测一次连接延迟（走同一个代理，不含 RDP 协商）。</summary>
+    private async Task<int?> ProbeLatencyAsync(ConnectionProfile profile)
     {
-        if (_activeKey is not ConnectionProfile profile)
-        {
-            return null;
-        }
-
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var probe = await ConnectivityTester.TestAsync(
             profile.Proxy, profile.Host, profile.Port, cts.Token);
@@ -802,12 +1007,13 @@ public partial class MainWindow : Window
     // 圆点颜色 = 延迟分级（<150ms 浅绿 / 150~300ms 橙 / 300ms+ 红）。
     // 采样节奏：每 10 秒测一次，攒 3 次取平均，也就是每 30 秒才核对一次颜色——
     // 单次抖动不会让圆点乱闪，出现的颜色代表最近半分钟的真实水平。
-    // 只刷圆点颜色，不弹文字、不展开气泡，不会像早期「每 10 秒展开胶囊报延迟」那样干扰视线。
+    // 每颗气泡各测各的主机，样本也按主机分开攒。
 
     private const int LatencyWatchSeconds = 10;
     private const int LatencySamplesPerColor = 3;
 
-    private readonly Queue<int?> _latencySamples = new();
+    /// <summary>按主机分开的采样队列：一串气泡各自有自己的三条样本。</summary>
+    private readonly Dictionary<object, Queue<int?>> _latencySamples = new();
 
     private void StartLatencyWatch()
     {
@@ -842,48 +1048,68 @@ public partial class MainWindow : Window
         _latencySamples.Clear();
     }
 
-    /// <summary>采一次样；攒够 3 次才取平均刷圆点颜色（30 秒一次）。</summary>
+    /// <summary>把每颗可见气泡都采一次样；攒够 3 次才取平均刷圆点颜色（30 秒一次）。</summary>
     private async Task RefreshLatencyAsync()
     {
-        if (_bubble is not { IsVisible: true })
+        var probes = new List<Task>();
+
+        foreach (var (profile, bubble) in _bubbles)
         {
-            return;
+            if (bubble.IsVisible)
+            {
+                probes.Add(RefreshBubbleLatencyAsync(profile, bubble));
+            }
         }
 
-        if (!HasConnectedSession)
+        if (probes.Count > 0)
+        {
+            await Task.WhenAll(probes);
+        }
+    }
+
+    private async Task RefreshBubbleLatencyAsync(ConnectionProfile profile, FullscreenBubble bubble)
+    {
+        if (!(_sessionViews.TryGetValue(profile, out var view)
+              && view.Session is { State: RemoteSessionState.Connected }))
         {
             // 还在连接中 / 已掉线：不给颜色，保持中性灰
-            _latencySamples.Clear();
-            _bubble.ApplyLatencyDot(null);
+            _latencySamples.Remove(profile);
+            bubble.ApplyLatencyDot(null);
             return;
         }
 
-        var ms = await ProbeLatencyAsync();
+        var ms = await ProbeLatencyAsync(profile);
 
-        if (!TryAverageLatency(ms, out var average))
+        if (!TryAverageLatency(profile, ms, out var average))
         {
             return;
         }
 
-        _bubble.ApplyLatency(average);
+        bubble.ApplyLatencyDot(average);
     }
 
     /// <summary>
     /// 收一个样本；攒够 3 个才算得出平均值（返回 true）。三次都失败才按「未知」处理，
     /// 部分失败就按成功那几次的平均——偶发一次探测超时不该把圆点变灰。
     /// </summary>
-    private bool TryAverageLatency(int? sample, out int? average)
+    private bool TryAverageLatency(object key, int? sample, out int? average)
     {
-        _latencySamples.Enqueue(sample);
+        if (!_latencySamples.TryGetValue(key, out var samples))
+        {
+            samples = new Queue<int?>();
+            _latencySamples[key] = samples;
+        }
 
-        if (_latencySamples.Count < LatencySamplesPerColor)
+        samples.Enqueue(sample);
+
+        if (samples.Count < LatencySamplesPerColor)
         {
             average = null;
             return false;
         }
 
-        var valid = _latencySamples.Where(v => v.HasValue).Select(v => v!.Value).ToList();
-        _latencySamples.Clear();
+        var valid = samples.Where(v => v.HasValue).Select(v => v!.Value).ToList();
+        _latencySamples.Remove(key);
 
         average = valid.Count > 0 ? (int)Math.Round(valid.Average()) : null;
         return true;
@@ -891,13 +1117,13 @@ public partial class MainWindow : Window
 
     private void SyncBubbleOptions()
     {
-        if (_bubble is null || _activeKey is not ConnectionProfile profile)
+        if (_activeKey is not ConnectionProfile profile)
         {
-            _bubble?.SyncOptions(true, 0, 0, 0);
+            ActiveBubble?.SyncOptions(true, 0, 0, 0);
             return;
         }
 
-        _bubble.SyncOptions(profile.Options.DynamicResolution,
+        ActiveBubble?.SyncOptions(profile.Options.DynamicResolution,
             profile.Options.DesktopWidth, profile.Options.DesktopHeight,
             profile.Options.ColorDepth);
     }
@@ -905,7 +1131,7 @@ public partial class MainWindow : Window
     /// <summary>气泡里选了分辨率：0×0 表示回到跟随窗口。</summary>
     private async Task ApplyResolutionAsync(Size size)
     {
-        if (_activeKey is not ConnectionProfile profile || _bubble is null)
+        if (_activeKey is not ConnectionProfile profile || ActiveBubble is not { } bubble)
         {
             return;
         }
@@ -917,7 +1143,7 @@ public partial class MainWindow : Window
         {
             options.DynamicResolution = true;
             session?.FollowHostSize();
-            _bubble.Note("已切回自适应（跟随窗口尺寸）");
+            bubble.Note("已切回自适应（跟随窗口尺寸）");
         }
         else
         {
@@ -929,7 +1155,7 @@ public partial class MainWindow : Window
             options.DesktopHeight = h;
 
             var applied = session?.ForceDisplaySize(w, h) ?? false;
-            _bubble.Note(applied
+            bubble.Note(applied
                 ? $"已改为 {w}×{h}"
                 : $"{w}×{h} 已记录，下次连接生效");
         }
@@ -942,7 +1168,7 @@ public partial class MainWindow : Window
     /// <summary>气泡里选了颜色深度：色深不能在会话中改，只能重连一次。</summary>
     private async Task ApplyColorDepthAsync(int depth)
     {
-        if (_activeKey is not ConnectionProfile profile || _bubble is null)
+        if (_activeKey is not ConnectionProfile profile || ActiveBubble is not { } bubble)
         {
             return;
         }
@@ -973,13 +1199,13 @@ public partial class MainWindow : Window
 
         if (running)
         {
-            _bubble.Note($"正在按 {depth} 位重连…");
+            bubble.Note($"正在按 {depth} 位重连…");
             await ReconnectAsync(profile);
-            _bubble.Note($"已按 {depth} 位重新连接");
+            bubble.Note($"已按 {depth} 位重新连接");
         }
         else
         {
-            _bubble.Note($"已记录 {depth} 位，下次连接生效");
+            bubble.Note($"已记录 {depth} 位，下次连接生效");
         }
     }
 
@@ -1012,9 +1238,9 @@ public partial class MainWindow : Window
 
     internal bool TabBarVisible => TabBarHost.Visibility == Visibility.Visible;
 
-    internal bool BubbleVisible => _bubble is { IsVisible: true };
+    internal bool BubbleVisible => _bubbles.Values.Any(b => b.IsVisible);
 
-    internal bool BubblePanelOpen => _bubble?.PanelOpen == true;
+    internal bool BubblePanelOpen => _bubbles.Values.Any(b => b.PanelOpen);
 
     internal double ContentWidth => ContentColumn.ActualWidth;
 
@@ -1098,6 +1324,9 @@ public partial class MainWindow : Window
     private const uint MouseLeftUp = 0x0004;
 
     [DllImport("user32.dll")]
+    private static extern int GetDoubleClickTime();
+
+    [DllImport("user32.dll")]
     private static extern bool SetCursorPos(int x, int y);
 
     [DllImport("user32.dll")]
@@ -1154,12 +1383,36 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 自检用：真点一下右缘的悬浮气泡，确认它在 RDP 控件（HwndHost）图层之上确实能收到
-    /// 鼠标。返回显示设置面板是否被点开。
+    /// 自检用：真在气泡上按一下右键，返回功能面板是否被弹出。
+    /// 气泡走的是独立顶层窗口，这条链路同时验证「气泡能收到鼠标，不被 RDP 控件吃掉」。
     /// </summary>
+    internal async Task<bool> RightClickBubbleForTestAsync()
+    {
+        if (ActiveBubble is not { IsVisible: true } bubble)
+        {
+            return false;
+        }
+
+        var screen = bubble.PointToScreen(new Point(bubble.Width / 2, bubble.Height / 2));
+
+        GetCursorPos(out var origin);
+        SetCursorPos((int)Math.Round(screen.X), (int)Math.Round(screen.Y));
+        await Task.Delay(180);
+
+        mouse_event(MouseRightDown, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(60);
+        mouse_event(MouseRightUp, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(500);
+
+        SetCursorPos(origin.X, origin.Y);
+
+        return bubble.PanelOpen;
+    }
+
+    /// <summary>自检用：真短按一下气泡，等过双击判定时间，看主窗口是否被最小化。</summary>
     internal async Task<bool> ClickBubbleForTestAsync()
     {
-        if (_bubble is not { IsVisible: true } bubble)
+        if (ActiveBubble is not { IsVisible: true } bubble)
         {
             return false;
         }
@@ -1172,22 +1425,51 @@ public partial class MainWindow : Window
         await Task.Delay(180);
 
         mouse_event(MouseLeftDown, 0, 0, 0, UIntPtr.Zero);
-        await Task.Delay(90);
+        await Task.Delay(60);
         mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
-        await Task.Delay(400);
+
+        // 单击要等一个双击判定时间才动手
+        await Task.Delay(Math.Max(700, GetDoubleClickTime() + 300));
+        SetCursorPos(origin.X, origin.Y);
+
+        return WindowState == WindowState.Minimized;
+    }
+
+    /// <summary>自检用：真双击一颗气泡（模拟用户快速点两下），返回是否切到了那台主机。</summary>
+    internal async Task<bool> DoubleClickBubbleForTestAsync()
+    {
+        if (ActiveBubble is not { IsVisible: true } bubble)
+        {
+            return false;
+        }
+
+        var screen = bubble.PointToScreen(new Point(bubble.Width / 2, bubble.Height / 2));
+
+        GetCursorPos(out var origin);
+        SetCursorPos((int)Math.Round(screen.X), (int)Math.Round(screen.Y));
+        await Task.Delay(180);
+
+        mouse_event(MouseLeftDown, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(40);
+        mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(80);
+        mouse_event(MouseLeftDown, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(40);
+        mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(600);
 
         SetCursorPos(origin.X, origin.Y);
 
-        return bubble.PanelOpen;
+        return WindowState != WindowState.Minimized;
     }
 
     /// <summary>自检用：不依赖鼠标，直接触发面板里的「恢复」（退出最大化/全屏）。</summary>
-    internal void InvokeBubbleExitForTest() => _bubble?.InvokeRestore();
+    internal void InvokeBubbleExitForTest() => ActiveBubble?.InvokeRestore();
 
     /// <summary>自检用：依次灌入几档延迟，回报圆点变成什么颜色（验证分级阈值）。</summary>
     internal string LatencyDotColorsForTest()
     {
-        if (_bubble is null)
+        if (ActiveBubble is not { } bubble)
         {
             return "DOT_COLORS=no-bubble";
         }
@@ -1196,8 +1478,8 @@ public partial class MainWindow : Window
 
         foreach (var ms in new int?[] { 100, 149, 150, 300, 301, 800, null })
         {
-            _bubble.ApplyLatency(ms);
-            parts.Add($"{(ms?.ToString() ?? "null")}={_bubble.DotColorHex}");
+            bubble.ApplyLatency(ms);
+            parts.Add($"{(ms?.ToString() ?? "null")}={bubble.DotColorHex}");
         }
 
         return "DOT_COLORS=" + string.Join("|", parts);
@@ -1215,7 +1497,7 @@ public partial class MainWindow : Window
 
             foreach (var sample in samples)
             {
-                if (TryAverageLatency(sample, out var value))
+                if (TryAverageLatency("self-test", sample, out var value))
                 {
                     average = value;
                 }
@@ -1244,22 +1526,28 @@ public partial class MainWindow : Window
             await RefreshLatencyAsync();
         }
 
-        return $"DOT_LIVE={_bubble?.DotColorHex ?? "none"}";
+        return $"DOT_LIVE={ActiveBubble?.DotColorHex ?? "none"}";
     }
 
     /// <summary>自检用：直接触发面板里的「全屏」。</summary>
-    internal void InvokeBubbleFullscreenForTest() => _bubble?.InvokeFullscreen();
+    internal void InvokeBubbleFullscreenForTest() => ActiveBubble?.InvokeFullscreen();
 
     /// <summary>自检用：面板三个按钮当前是否可点（全屏 / 恢复 / 最小化）。</summary>
-    internal (bool Fullscreen, bool Restore, bool Minimize) BubbleActionsForTest => _bubble is null
+    internal (bool Fullscreen, bool Restore, bool Minimize) BubbleActionsForTest => ActiveBubble is null
         ? (false, false, false)
-        : _bubble.ActionStates;
+        : ActiveBubble.ActionStates;
 
-    internal void ToggleBubblePanelForTest() => _bubble?.TogglePanelForTest();
+    internal void ToggleBubblePanelForTest() => ActiveBubble?.TogglePanelForTest();
 
     internal void InvokeBubbleMinimizeForTest() => MinimizeMainWindow();
 
-    internal void SetBubbleOpacityForTest(int percent) => _bubble?.SetOpacity(percent / 100.0);
+    internal void SetBubbleOpacityForTest(int percent)
+    {
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetOpacity(percent / 100.0);
+        }
+    }
 
     internal WindowState StateForTest
     {
@@ -1270,7 +1558,7 @@ public partial class MainWindow : Window
     /// <summary>自检用：用真实鼠标把气泡往下拖一段，返回拖动前后的 Top。</summary>
     internal async Task<(double Before, double After)> DragBubbleForTestAsync(int deltaY)
     {
-        if (_bubble is not { IsVisible: true } bubble)
+        if (ActiveBubble is not { IsVisible: true } bubble)
         {
             return (0, 0);
         }
@@ -1305,7 +1593,7 @@ public partial class MainWindow : Window
 
     /// <summary>自检用：气泡面板里选一个分辨率（0×0 = 自适应）。</summary>
     internal Task ChooseBubbleResolutionForTestAsync(int width, int height) =>
-        _bubble is null
+        ActiveBubble is null
             ? Task.CompletedTask
             : ApplyResolutionAsync(new Size(width, height));
 
@@ -2600,6 +2888,45 @@ public partial class MainWindow : Window
 
     /// <summary>自检用：首页上摆了多少张主机卡片。</summary>
     internal int HomeCardCount => _home.CardCount;
+
+    /// <summary>自检用：右侧现在有几颗气泡（= 几个已开的会话）。</summary>
+    internal int BubbleCountForTest => _bubbles.Count;
+
+    /// <summary>
+    /// 自检用：每颗气泡一行「标题|底色|Top|是否当前|所属主机卡片色」，
+    /// 用来核对「一颗气泡一个主机、颜色跟首页贴片一致、竖着不重叠」。
+    /// </summary>
+    internal string BubbleSnapshotForTest()
+    {
+        var lines = new List<string>();
+
+        foreach (var bubble in OrderedBubbles())
+        {
+            var profile = _bubbles.FirstOrDefault(kv => ReferenceEquals(kv.Value, bubble)).Key;
+            lines.Add($"{bubble.HostTitle}|{bubble.SurfaceColorHex}|{bubble.Top:F0}"
+                      + $"|active={bubble.ActiveForTest}|card={profile?.CardColorHex ?? "-"}");
+        }
+
+        return "BUBBLES=" + string.Join(" ;; ", lines);
+    }
+
+    /// <summary>自检用：等价于双击某颗气泡（切换显示那台主机）。</summary>
+    internal void SwitchBubbleForTest(string profileName)
+    {
+        if (FindProfileByName(profileName) is { } profile)
+        {
+            OnBubbleSwitch(profile);
+        }
+    }
+
+    /// <summary>自检用：等价于右键某颗气泡（弹它的功能面板）。</summary>
+    internal void OpenBubbleMenuForTest(string profileName)
+    {
+        if (FindProfileByName(profileName) is { } profile)
+        {
+            OnBubbleMenu(profile);
+        }
+    }
 
     /// <summary>自检用：按显示名找配置。</summary>
     internal ConnectionProfile? FindProfileByName(string name) =>
