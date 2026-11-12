@@ -8,10 +8,10 @@
         FontFamily="Microsoft YaHei UI, Segoe UI"
         TextOptions.TextFormattingMode="Display">
 
-    <!-- 全屏时贴在屏幕右边的那颗半透明气泡。
+    <!-- 贴在界面右缘的那颗半透明气泡：常态、最大化、全屏都是同一形态。
          它必须是一个独立窗口，不能画在主窗口里：主窗口里内嵌的 RDP 控件是 HwndHost
          子窗口，任何 WPF 元素都会被它盖住（空域问题）。
-         形状规则：窗口贴着屏幕右边，Border 用负的右 Margin 多伸出「半径」那么多，
+         形状规则：窗口贴着界面右边，Border 用负的右 Margin 多伸出「半径」那么多，
          伸出去的部分被窗口边缘裁掉，看起来就是贴在边上的半个圆。 -->
 
     <Window.Resources>

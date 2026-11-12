@@ -8,7 +8,7 @@ using System.Windows.Threading;
 namespace RemoteDesk.App.Views;
 
 /// <summary>
-/// 贴在界面右缘的那颗半透明小气泡：常态、最大化、全屏都显示。
+/// 贴在界面右缘的那颗半透明小气泡：常态、最大化、全屏都显示，且形态一致——都是被边缘裁掉一半的半圆。
 /// 单击弹出显示设置面板，拖动可以换位置；面板里固定三个按钮「全屏 / 恢复 / 最小化」。
 /// 以前每 10 秒展开成胶囊刷一次延迟，太干扰视线，已去掉——延迟只在面板打开时测一次。
 ///
@@ -25,15 +25,9 @@ public partial class FullscreenBubble : Window
     /// <summary>收起时窗口宽度 = 半径，形状再向右多伸出半径，正好被窗口边缘裁成半圆。</summary>
     private const double BubbleWidth = Radius;
 
-    /// <summary>常态下气泡是一颗完整的圆，往里缩一点，不压住内容区右边框。</summary>
-    private const double NormalInset = 4;
-
     private Rect _screen = new(0, 0, 1920, 1080);
     private bool _onRight = true;
     private double _topRatio = 0.5;
-
-    /// <summary>true = 贴着屏幕/内容区边缘（半圆被窗口裁掉一半）；false = 常态下的完整圆。</summary>
-    private bool _docked = true;
 
     private bool _dragging;
     private bool _moved;
@@ -71,51 +65,36 @@ public partial class FullscreenBubble : Window
 
     public double TopRatio => _topRatio;
 
-    /// <summary>是否贴着界面边缘（半圆）。常态是一颗完整圆。</summary>
-    public bool Docked => _docked;
-
     public bool PanelOpen => PanelHost.IsOpen;
 
     // ================= 定位与形状 =================
 
     /// <summary>
     /// 贴到给定区域（DIP 坐标）的右缘，竖直位置按比例还原。
-    /// docked=true 时是贴着边缘的半圆（最大化/全屏），false 是常态下的完整圆。
+    /// 形态与最大化/全屏完全一致：始终是被边缘裁掉一半的半圆。
     /// </summary>
-    public void Place(Rect screen, bool onRight, double topRatio, bool docked = true)
+    public void Place(Rect screen, bool onRight, double topRatio)
     {
         _screen = screen;
         _onRight = onRight;
-        _docked = docked;
         _topRatio = Math.Clamp(topRatio, 0.02, 0.98);
         Reposition();
     }
 
     private void Reposition()
     {
-        Width = _docked ? BubbleWidth : Diameter;
+        Width = BubbleWidth;
         Height = Diameter;
 
-        // 贴边时形状本身比窗口宽一个半径，多出来的那一截伸出窗口、被边缘裁掉，
-        // 于是看着就是一个贴着边缘的半圆；常态下就老老实实一颗整圆。
-        Bubble.Width = _docked ? Width + Radius : Diameter;
+        // 形状本身比窗口宽一个半径，多出来的那一截伸出窗口、被边缘裁掉，
+        // 于是看着就是一个贴着边缘的半圆。
+        Bubble.Width = Width + Radius;
         Bubble.Height = Diameter;
 
         var centerY = _screen.Top + _topRatio * _screen.Height;
         Top = Math.Clamp(centerY - Height / 2, _screen.Top, Math.Max(_screen.Top, _screen.Bottom - Height));
 
-        if (_onRight)
-        {
-            Left = _docked
-                ? _screen.Right - Width
-                : _screen.Right - Width - NormalInset;
-        }
-        else
-        {
-            Left = _docked
-                ? _screen.Left
-                : _screen.Left + NormalInset;
-        }
+        Left = _onRight ? _screen.Right - Width : _screen.Left;
 
         ApplyShapeForSide();
     }
@@ -126,9 +105,7 @@ public partial class FullscreenBubble : Window
     /// </summary>
     private void ApplyShapeForSide()
     {
-        Bubble.Margin = !_docked
-            ? new Thickness(0)
-            : _onRight ? new Thickness(0, 0, -Radius, 0) : new Thickness(-Radius, 0, 0, 0);
+        Bubble.Margin = _onRight ? new Thickness(0, 0, -Radius, 0) : new Thickness(-Radius, 0, 0, 0);
         Bubble.HorizontalAlignment = _onRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         QualityDot.HorizontalAlignment = _onRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
 
@@ -136,11 +113,7 @@ public partial class FullscreenBubble : Window
         var dot = Math.Max(4, Radius * 0.34);
         QualityDot.Width = dot;
         QualityDot.Height = dot;
-
-        // 常态是整圆，圆心就在窗口正中；贴边时圆心落在被裁掉那一半的中线上
-        var dotMargin = _docked
-            ? Math.Max(2, Radius / 2 - dot / 2)
-            : Math.Max(0, (Diameter - dot) / 2);
+        var dotMargin = Math.Max(2, Radius / 2 - dot / 2);
 
         QualityDot.Margin = _onRight
             ? new Thickness(dotMargin, 0, 0, 0)

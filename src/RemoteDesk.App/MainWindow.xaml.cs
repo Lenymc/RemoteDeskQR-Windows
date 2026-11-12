@@ -641,7 +641,7 @@ public partial class MainWindow : Window
     }
 
     // ================= 常态 / 最大化 / 全屏共用的悬浮气泡 =================
-    // 三种状态都贴着内容区右缘显示：常态是一颗完整的圆，最大化/全屏变成贴边的半圆。
+    // 三种状态都贴着内容区右缘显示，形态一致：被边缘裁掉一半的半圆。
     // 单击弹出显示设置，可以改分辨率、颜色深度，也能一键全屏 / 恢复常态 / 最小化。
     // 只有「当前标签就是一个会话」时才露出来：首页、配置页没有远端画面，
     // 气泡上的分辨率、颜色深度没有作用对象。
@@ -683,7 +683,7 @@ public partial class MainWindow : Window
         _bubble.SetTopmost(modeActive);
         _bubble.SetMode(_fullscreen, _layoutMaximized, HasConnectedSession);
         SyncBubbleOptions();
-        _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio, docked: modeActive);
+        _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio);
         _bubble.ShowBubble();
 
         // 模式刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
@@ -713,7 +713,7 @@ public partial class MainWindow : Window
         if (_bubble is { IsVisible: true } bubble)
         {
             // 用气泡自己记住的锚点，别用 _uiState：用户这一次刚拖过还没保存
-            bubble.Place(ContentBounds(), bubble.OnRight, bubble.TopRatio, bubble.Docked);
+            bubble.Place(ContentBounds(), bubble.OnRight, bubble.TopRatio);
         }
     }
 
