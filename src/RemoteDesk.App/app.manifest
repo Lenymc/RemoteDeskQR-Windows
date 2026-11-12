@@ -2,6 +2,22 @@
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.0.0.0" name="RemoteDeskQR.app" />
 
+  <!-- 必须声明 comctl32 v6 依赖：应用自带 app.manifest 后，SDK 不再生成默认的
+       comctl32 依赖，进程因此没有 SxS 激活上下文。承载 mstscax.dll 的 ActiveX
+       控件（尤其 v10）在缺激活上下文时能创建、能拿到句柄，但 Connect() 不拨号，
+       表现为标签页永久白屏 + 「正在连接…」。 -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*" />
+    </dependentAssembly>
+  </dependency>
+
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
