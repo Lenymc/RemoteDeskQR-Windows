@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using RemoteDesk.App.Sessions;
@@ -61,6 +62,207 @@ public partial class MainWindow : Window
             _uiState.Save();
         }
     }
+
+    // ================= 最大化布局 / 全屏 =================
+    // 最大化布局：只藏侧栏和状态栏，窗口边框、标题栏、标签栏都留着（否则没有地方点回来）。
+    // 全屏：连标题栏一起藏掉铺满整块屏幕，退出靠系统级热键 Ctrl+Alt+Break——
+    //       全屏时键盘被远端 RDP 控件接管，WPF 这边收不到 Esc。
+
+    private bool _layoutMaximized;
+    private bool _fullscreen;
+    private WindowStyle _savedWindowStyle;
+    private WindowState _savedWindowState;
+    private ResizeMode _savedResizeMode;
+    private bool _savedTopmost;
+    private IntPtr _hwnd;
+    private HwndSource? _hwndSource;
+
+    private const int HotkeyFullscreen = 0x9001;
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
+    private const uint VkCancelOrBreak = 0x03;
+    private const int WmHotkey = 0x0312;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+
+        _hwnd = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(_hwnd);
+        _hwndSource?.AddHook(WndProc);
+
+        // 注册失败（被别的程序占用）不影响其余功能，只是全屏时少一条退路
+        if (!RegisterHotKey(_hwnd, HotkeyFullscreen, ModControl | ModAlt, VkCancelOrBreak))
+        {
+            _vm.Log(TunnelLogLevel.Warning,
+                "无法注册退出全屏热键 Ctrl+Alt+Break（可能被其他程序占用），全屏时请用 Esc 退出。");
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmHotkey && wParam.ToInt32() == HotkeyFullscreen && _fullscreen)
+        {
+            ExitFullscreen();
+            handled = true;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        // 焦点在 WPF 这边时（还没连上/PDA 面板），Esc 也能退出全屏
+        if (_fullscreen && e.Key == Key.Escape)
+        {
+            ExitFullscreen();
+            e.Handled = true;
+            return;
+        }
+
+        base.OnPreviewKeyDown(e);
+    }
+
+    private void OnToggleMaximizeLayoutClick(object sender, RoutedEventArgs e)
+    {
+        if (_fullscreen)
+        {
+            ExitFullscreen();
+            return;
+        }
+
+        SetLayoutMaximized(!_layoutMaximized);
+    }
+
+    private void OnToggleFullscreenClick(object sender, RoutedEventArgs e) => ToggleFullscreen();
+
+    private void SetLayoutMaximized(bool on)
+    {
+        _layoutMaximized = on;
+        ApplyChrome();
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (_fullscreen)
+        {
+            ExitFullscreen();
+        }
+        else
+        {
+            EnterFullscreen();
+        }
+    }
+
+    private void EnterFullscreen()
+    {
+        if (_fullscreen)
+        {
+            return;
+        }
+
+        _savedWindowStyle = WindowStyle;
+        _savedWindowState = WindowState;
+        _savedResizeMode = ResizeMode;
+        _savedTopmost = Topmost;
+        _fullscreen = true;
+
+        // 先去边框、回到 Normal 再 Maximized：已经最大化时直接改 WindowStyle，
+        // 会沿用按「带边框」算出的工作区尺寸，铺不满屏幕也盖不住任务栏。
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+
+        if (WindowState == WindowState.Maximized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        WindowState = WindowState.Maximized;
+        Topmost = true;
+
+        ApplyChrome();
+    }
+
+    private void ExitFullscreen()
+    {
+        if (!_fullscreen)
+        {
+            return;
+        }
+
+        _fullscreen = false;
+        Topmost = _savedTopmost;
+        WindowState = WindowState.Normal;
+        WindowStyle = _savedWindowStyle;
+        ResizeMode = _savedResizeMode;
+        WindowState = _savedWindowState;
+
+        ApplyChrome();
+    }
+
+    /// <summary>按当前模式显示/隐藏侧栏、状态栏、标签栏。</summary>
+    private void ApplyChrome()
+    {
+        var hideSidebar = _layoutMaximized || _fullscreen;
+        var hideStatusBar = _layoutMaximized || _fullscreen;
+        var hideTabBar = _fullscreen;
+
+        var sidebarVisibility = hideSidebar ? Visibility.Collapsed : Visibility.Visible;
+        SidebarPanel.Visibility = sidebarVisibility;
+        SidebarDividerBg.Visibility = sidebarVisibility;
+        SidebarDividerLine.Visibility = sidebarVisibility;
+        SidebarSplitter.Visibility = sidebarVisibility;
+
+        // MinWidth 不放开的话，宽度设成 0 也会被撑在 180
+        SidebarColumn.MinWidth = hideSidebar ? 0 : 180;
+        SidebarColumn.Width = hideSidebar
+            ? new GridLength(0)
+            : new GridLength(Math.Clamp(
+                _uiState.SidebarWidth, SidebarColumn.MinWidth, SidebarColumn.MaxWidth));
+        SplitterColumn.Width = hideSidebar ? new GridLength(0) : new GridLength(4);
+
+        ContentColumn.Width = new GridLength(1, GridUnitType.Star);
+        StatusBarHost.Visibility = hideStatusBar ? Visibility.Collapsed : Visibility.Visible;
+        TabBarHost.Visibility = hideTabBar ? Visibility.Collapsed : Visibility.Visible;
+
+        MaximizeLayoutButton.Content = _layoutMaximized ? "还原" : "最大化";
+        FullscreenButton.Content = _fullscreen ? "退出全屏" : "全屏";
+    }
+
+    // ---- 自检入口 ----
+
+    internal void SetLayoutMaximizedForTest(bool on) => SetLayoutMaximized(on);
+
+    internal void SetFullscreenForTest(bool on)
+    {
+        if (on)
+        {
+            EnterFullscreen();
+        }
+        else
+        {
+            ExitFullscreen();
+        }
+    }
+
+    internal string ModeSnapshot(string tag) =>
+        $"{tag}: sidebar={SidebarPanel.Visibility} status={StatusBarHost.Visibility}"
+        + $" tab={TabBarHost.Visibility} sideW={SidebarColumn.ActualWidth:F0}"
+        + $" contentW={ContentColumn.ActualWidth:F0} style={WindowStyle} state={WindowState}";
+
+    internal bool SidebarVisible => SidebarPanel.Visibility == Visibility.Visible;
+
+    internal bool StatusBarVisible => StatusBarHost.Visibility == Visibility.Visible;
+
+    internal bool TabBarVisible => TabBarHost.Visibility == Visibility.Visible;
+
+    internal double ContentWidth => ContentColumn.ActualWidth;
 
     // ================= 自检：真实鼠标拖动分隔条 =================
     // GridSplitter 没有可编程的拖动 API，只能靠 Win32 打真实鼠标事件来验证链路。
@@ -241,17 +443,28 @@ public partial class MainWindow : Window
     {
         SessionCountLabel.Text = _sessionViews.Count == 0 ? string.Empty : $"{_sessionViews.Count} 个活动";
 
-        if (_activeKey is ConnectionProfile active && _sessionViews.TryGetValue(active, out var view))
+        if (_activeKey is ConnectionProfile active
+            && _sessionViews.TryGetValue(active, out var view)
+            && view.Session is { } session)
         {
+            // 状态栏接管原来会话页工具条的职责：状态词 + 灯色 + 端点 + 重连/断开
             DisconnectButton.IsEnabled = true;
-            SessionInfo.Text = view.Session is { } s
-                ? $"{s.Profile.DisplayTitle} · 隧道 {s.LocalEndpoint}"
-                : string.Empty;
+            ReconnectButton.IsEnabled = true;
+            SessionStatusText.Text = view.StatusText;
+            StatusDot.Fill = view.StatusBrush;
+            SessionInfo.Text = string.IsNullOrEmpty(view.EndpointText)
+                ? $"{session.Profile.TargetEndpoint} · 隧道 {session.LocalEndpoint}"
+                : view.EndpointText;
         }
         else
         {
             DisconnectButton.IsEnabled = false;
-            SessionInfo.Text = _sessionViews.Count > 0 ? $"{_sessionViews.Count} 个会话运行中" : string.Empty;
+            ReconnectButton.IsEnabled = false;
+            SessionStatusText.Text = _sessionViews.Count > 0
+                ? $"{_sessionViews.Count} 个会话运行中"
+                : "未连接";
+            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x9C, 0xA3, 0xAF));
+            SessionInfo.Text = string.Empty;
         }
     }
 
@@ -548,6 +761,17 @@ public partial class MainWindow : Window
         ContentHost.Children.Add(view);
         view.Visibility = Visibility.Collapsed;
 
+        // 会话页不再自己画状态条，状态词/灯色一变就通知主窗口刷新底部状态栏
+        view.PresentationChanged += (_, _) =>
+        {
+            UpdateTabDot(profile);
+
+            if (Equals(_activeKey, profile))
+            {
+                UpdateShellState();
+            }
+        };
+
         var header = CreateTabHeader(profile.DisplayTitle, closable: true,
             onActivate: () => Activate(profile),
             onClose: () => _ = CloseSessionAsync(profile));
@@ -598,6 +822,17 @@ public partial class MainWindow : Window
         }
 
         await CloseSessionAsync(profile);
+    }
+
+    /// <summary>状态栏的「重新连接」：关掉当前会话再重新建一条。</summary>
+    private async void OnReconnectClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeKey is not ConnectionProfile profile || !_sessionViews.ContainsKey(profile))
+        {
+            return;
+        }
+
+        await ReconnectAsync(profile);
     }
 
     private async Task ReconnectAsync(ConnectionProfile profile)
@@ -943,6 +1178,14 @@ public partial class MainWindow : Window
             _uiState.SidebarWidth = SidebarColumn.ActualWidth;
             _uiState.Save();
         }
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            UnregisterHotKey(_hwnd, HotkeyFullscreen);
+        }
+
+        _hwndSource?.RemoveHook(WndProc);
+        _hwndSource = null;
 
         foreach (var view in _sessionViews.Values.ToList())
         {

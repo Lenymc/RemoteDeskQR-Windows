@@ -8,7 +8,8 @@ using RemoteDesk.Core.Tunnel;
 namespace RemoteDesk.App.Views;
 
 /// <summary>
-/// 一个会话标签页的内容：顶部工具条 + 内嵌的 RDP 控件。
+/// 一个会话标签页的内容：内嵌的 RDP 控件 + 连接异常时的覆盖层。
+/// 连接状态不在这里显示，由主窗口底部状态栏统一呈现（见 <see cref="StatusText"/>）。
 ///
 /// 注意 airspace：WindowsFormsHost 承载的是原生窗口，永远盖在 WPF 内容之上，
 /// 所以「连接中/已断开」的提示层不能和它同时显示——两者用 Visibility 互斥切换。
@@ -26,6 +27,18 @@ public partial class SessionTabView : UserControl
 
     public EmbeddedSession? Session => _session;
 
+    /// <summary>状态栏要显示的状态词（已连接 / 正在连接… / 已断开 / 连接失败）。</summary>
+    public string StatusText { get; private set; } = "正在连接…";
+
+    /// <summary>状态灯颜色。</summary>
+    public Brush StatusBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+
+    /// <summary>状态栏要显示的端点信息（目标 · 隧道）。</summary>
+    public string EndpointText { get; private set; } = string.Empty;
+
+    /// <summary>状态词/灯色变化，供主窗口刷新状态栏。</summary>
+    public event EventHandler? PresentationChanged;
+
     /// <summary>诊断用：控件与 WindowsFormsHost 的句柄/尺寸状态。</summary>
     internal string HostState =>
         $"axHandle={_session?.Host.IsHandleCreated}, axSize={_session?.Host.Width}x{_session?.Host.Height},"
@@ -42,7 +55,7 @@ public partial class SessionTabView : UserControl
     public void Attach(EmbeddedSession session)
     {
         _session = session;
-        EndpointLabel.Text = $"{session.Profile.TargetEndpoint} · 隧道 {session.LocalEndpoint}";
+        EndpointText = $"{session.Profile.TargetEndpoint} · 隧道 {session.LocalEndpoint}";
 
         _panel = new System.Windows.Forms.Panel
         {
@@ -119,10 +132,11 @@ public partial class SessionTabView : UserControl
         OverlayTitle.Text = "连接失败";
         OverlayDetail.Text = message;
         OverlayReconnectButton.Visibility = Visibility.Visible;
-        StatusLabel.Text = "连接失败";
-        StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+        StatusText = "连接失败";
+        StatusBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
         FormsHost.Visibility = Visibility.Collapsed;
         Overlay.Visibility = Visibility.Visible;
+        PresentationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -167,15 +181,15 @@ public partial class SessionTabView : UserControl
         switch (session.State)
         {
             case RemoteSessionState.Connected:
-                StatusLabel.Text = "已连接";
-                StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
+                StatusText = "已连接";
+                StatusBrush = new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E));
                 FormsHost.Visibility = Visibility.Visible;
                 Overlay.Visibility = Visibility.Collapsed;
                 break;
 
             case RemoteSessionState.Disconnected:
-                StatusLabel.Text = "已断开";
-                StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x9C, 0xA3, 0xAF));
+                StatusText = "已断开";
+                StatusBrush = new SolidColorBrush(Color.FromRgb(0x9C, 0xA3, 0xAF));
                 OverlayTitle.Text = "会话已断开";
                 OverlayDetail.Text = "远端可能已注销、锁屏超时，或网络/代理链路中断。";
                 OverlayReconnectButton.Visibility = Visibility.Visible;
@@ -184,8 +198,8 @@ public partial class SessionTabView : UserControl
                 break;
 
             case RemoteSessionState.Failed:
-                StatusLabel.Text = "连接失败";
-                StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+                StatusText = "连接失败";
+                StatusBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
                 FormsHost.Visibility = Visibility.Collapsed;
                 Overlay.Visibility = Visibility.Visible;
                 break;
@@ -193,12 +207,14 @@ public partial class SessionTabView : UserControl
             default:
                 // 连接中就让 RDP 控件自己画（它会显示系统原生的进度画面），
                 // 覆盖层一旦显示反而会因为 WinForms airspace 把它整个盖住，什么都看不到。
-                StatusLabel.Text = session.StatusText;
-                StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+                StatusText = session.StatusText;
+                StatusBrush = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
                 FormsHost.Visibility = Visibility.Visible;
                 Overlay.Visibility = Visibility.Collapsed;
                 break;
         }
+
+        PresentationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnDisconnectClick(object sender, RoutedEventArgs e)

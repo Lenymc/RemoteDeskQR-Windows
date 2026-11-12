@@ -20,12 +20,12 @@
         <Grid Grid.Row="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="SidebarColumn" Width="272" MinWidth="180" MaxWidth="620" />
-                <ColumnDefinition Width="4" />
+                <ColumnDefinition x:Name="SplitterColumn" Width="4" />
                 <ColumnDefinition x:Name="ContentColumn" Width="*" MinWidth="420" />
             </Grid.ColumnDefinitions>
 
             <!-- 左侧会话列表 -->
-            <Border Grid.Column="0" Background="{StaticResource SidebarBrush}">
+            <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource SidebarBrush}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -119,9 +119,9 @@
             </Border>
 
             <!-- 分隔条：底色与侧栏一致，只留 1px 细线，视觉上并进侧栏而不是一条亮缝 -->
-            <Border Grid.Column="1" Background="{StaticResource SidebarBrush}"
+            <Border x:Name="SidebarDividerBg" Grid.Column="1" Background="{StaticResource SidebarBrush}"
                     IsHitTestVisible="False" />
-            <Border Grid.Column="1" Width="1" HorizontalAlignment="Right"
+            <Border x:Name="SidebarDividerLine" Grid.Column="1" Width="1" HorizontalAlignment="Right"
                     Background="{StaticResource SidebarLineBrush}" IsHitTestVisible="False" />
 
             <!-- 拖动热区。必须与目标列同属一个 Grid：GridSplitter 的 PreviousAndNext
@@ -153,7 +153,7 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Border Grid.Row="0" Background="{StaticResource SidebarBrush}"
+                <Border x:Name="TabBarHost" Grid.Row="0" Background="{StaticResource SidebarBrush}"
                         BorderBrush="{StaticResource SidebarLineBrush}" BorderThickness="0,0,0,1">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -169,15 +169,19 @@
                         <!-- 会话操作：紧贴标签栏右侧，不再单独占一条顶栏 -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                     Margin="10,0,12,0">
-                            <Border Width="1" Background="{StaticResource SidebarLineBrush}" Margin="0,9"
+                            <Button x:Name="MaximizeLayoutButton" Content="最大化" Style="{StaticResource BarButton}"
+                                    Click="OnToggleMaximizeLayoutClick" Margin="0,0,6,0"
+                                    ToolTip="隐藏侧边栏和状态栏，让画面铺满窗口（Ctrl+Alt+Break 也可退出全屏）" />
+                            <Button x:Name="FullscreenButton" Content="全屏" Style="{StaticResource BarButton}"
+                                    Click="OnToggleFullscreenClick" Margin="0,0,6,0"
+                                    ToolTip="全屏显示，隐藏窗口边框与所有面板。按 Ctrl+Alt+Break 退出" />
+                            <Border Width="1" Background="{StaticResource SidebarLineBrush}" Margin="4,9"
                                     HorizontalAlignment="Left" />
                             <Button Content="测试连通性" Style="{StaticResource BarButton}"
                                     Click="OnTestClick" Margin="12,0,8,0" />
                             <Button x:Name="ConnectButton" Content="连接" Style="{StaticResource PrimaryButton}"
-                                    Click="OnConnectClick" Margin="0,0,8,0"
+                                    Click="OnConnectClick"
                                     Padding="14,5" FontSize="12" />
-                            <Button x:Name="DisconnectButton" Content="断开当前会话" Style="{StaticResource BarButton}"
-                                    Click="OnDisconnectClick" IsEnabled="False" />
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -186,24 +190,44 @@
             </Grid>
         </Grid>
 
-        <!-- ================= 状态栏 ================= -->
-        <Border Grid.Row="1" Background="#EEF1F5"
-                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="14,5">
+        <!-- ================= 状态栏 =================
+             会话的连接状态、目标/隧道端点、重新连接、断开 全部收在这一条里，
+             原来会话页顶部那条工具条已删除。 -->
+        <Border x:Name="StatusBarHost" Grid.Row="1" Background="#EEF1F5"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="14,4">
             <Grid>
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="12"
-                           Foreground="{StaticResource SubTextBrush}"
-                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                <!-- 状态灯 -->
+                <Ellipse x:Name="StatusDot" Grid.Column="0" Width="8" Height="8"
+                         Fill="#9CA3AF" VerticalAlignment="Center" />
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="SessionInfo" FontSize="12" VerticalAlignment="Center"
-                               Foreground="{StaticResource SubTextBrush}" Margin="0,0,14,0" />
+                <!-- 状态词 -->
+                <TextBlock x:Name="SessionStatusText" Grid.Column="1" Text="未连接"
+                           FontSize="12" Margin="7,0,0,0" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextBrush}" />
+
+                <!-- 端点信息（跟随窗口宽度省略） -->
+                <TextBlock x:Name="SessionInfo" Grid.Column="2" FontSize="12" Margin="14,0,14,0"
+                           Foreground="{StaticResource SubTextBrush}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+
+                <!-- 会话操作 + 配置目录 -->
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ReconnectButton" Content="重新连接"
+                            Style="{StaticResource SecondaryButton}" Click="OnReconnectClick"
+                            IsEnabled="False" Padding="10,3" FontSize="12" Margin="0,0,6,0" />
+                    <Button x:Name="DisconnectButton" Content="断开"
+                            Style="{StaticResource SecondaryButton}" Click="OnDisconnectClick"
+                            IsEnabled="False" Padding="10,3" FontSize="12" />
+                    <Border Width="1" Background="{StaticResource LineBrush}" Margin="12,5" />
                     <Button Content="打开配置目录" Style="{StaticResource LinkButton}"
-                            Click="OnOpenConfigFolderClick" />
+                            Click="OnOpenConfigFolderClick" VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>
         </Border>

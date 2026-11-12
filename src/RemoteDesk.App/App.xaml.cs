@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -82,6 +83,25 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证「最大化 / 全屏」两种显示模式：
+        //   RemoteDeskQR.exe --ui-modes <报告路径>
+        var modesIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-modes", StringComparison.OrdinalIgnoreCase));
+        if (modesIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var modesReport = modesIdx + 1 < e.Args.Length
+                ? e.Args[modesIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-modes.txt");
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiModesAsync(modesReport);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证侧栏右键菜单：
         //   RemoteDeskQR.exe --ui-menu <报告路径>
         var menuIdx = Array.FindIndex(e.Args, a =>
@@ -118,10 +138,12 @@ public partial class App : Application
             var resize = e.Args.Any(a => a.Equals("--ui-resize", StringComparison.OrdinalIgnoreCase));
             var menuCheck = e.Args.Any(a =>
                 a.Equals("--ui-menu-disconnect", StringComparison.OrdinalIgnoreCase));
+            var fullscreen = e.Args.Any(a => a.Equals("--ui-fs", StringComparison.OrdinalIgnoreCase));
 
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
-                _ = RunUiConnectAsync(host, port, user, password, report, cycle, resize, menuCheck);
+                _ = RunUiConnectAsync(host, port, user, password, report, cycle, resize,
+                    menuCheck, fullscreen);
             }));
 
             return;
@@ -134,7 +156,8 @@ public partial class App : Application
 
     /// <summary>真实拉起一条内嵌会话，截屏确认画面确实渲染在标签页里。</summary>
     private async Task RunUiConnectAsync(string host, int port, string user, string password,
-        string reportPath, bool cycle = false, bool resize = false, bool menuCheck = false)
+        string reportPath, bool cycle = false, bool resize = false, bool menuCheck = false,
+        bool fullscreen = false)
     {
         var buffer = new StringWriter();
         var listener = new TextWriterTraceListener(buffer);
@@ -192,6 +215,32 @@ public partial class App : Application
 
             var pngPath = Path.ChangeExtension(reportPath, ".png");
             report.AppendLine($"SCREENSHOT={CaptureScreen(window, pngPath)}");
+
+            if (fullscreen)
+            {
+                // 验证「最大化布局」与「全屏」下 RDP 控件真的跟着铺满，退出后连接仍然活着
+                report.AppendLine("---- 最大化布局测试 ----");
+                window.SetLayoutMaximizedForTest(true);
+                await Task.Delay(1500);
+                report.AppendLine(window.ModeSnapshot("MAXIMIZED"));
+                report.AppendLine($"MAX_SESSION={window.ActiveSessionState}");
+                report.AppendLine(
+                    $"SHOT_MAX={CaptureScreen(window, Path.ChangeExtension(reportPath, ".max.png"))}");
+
+                report.AppendLine("---- 全屏测试 ----");
+                window.SetFullscreenForTest(true);
+                await Task.Delay(1800);
+                report.AppendLine(window.ModeSnapshot("FULLSCREEN"));
+                report.AppendLine($"FS_SESSION={window.ActiveSessionState}");
+                report.AppendLine(
+                    $"SHOT_FULL={CaptureScreen(window, Path.ChangeExtension(reportPath, ".full.png"))}");
+
+                window.SetFullscreenForTest(false);
+                window.SetLayoutMaximizedForTest(false);
+                await Task.Delay(1400);
+                report.AppendLine(window.ModeSnapshot("RESTORED"));
+                report.AppendLine($"FS_SESSION_AFTER={window.ActiveSessionState}");
+            }
 
             if (resize)
             {
@@ -272,16 +321,22 @@ public partial class App : Application
     {
         try
         {
-            var w = (int)Math.Ceiling(window.ActualWidth);
-            var h = (int)Math.Ceiling(window.ActualHeight);
+            // 只用客户区尺寸：Window.ActualHeight 含标题栏与边框，按它取景会把窗口
+            // 下方/右侧的桌面内容一起截进来。全屏时 WindowStyle=None + Maximized
+            // 又会让 Left/Top 不可靠，所以取景点也用客户区左上角的屏幕坐标。
+            var root = window.Content as FrameworkElement;
+            var w = (int)Math.Ceiling(root?.ActualWidth ?? window.ActualWidth);
+            var h = (int)Math.Ceiling(root?.ActualHeight ?? window.ActualHeight);
             if (w <= 0 || h <= 0)
             {
                 return $"skipped (size {w}x{h})";
             }
 
+            var origin = window.PointToScreen(new Point(0, 0));
+
             using var bmp = new System.Drawing.Bitmap(w, h);
             using var g = System.Drawing.Graphics.FromImage(bmp);
-            g.CopyFromScreen((int)window.Left, (int)window.Top, 0, 0,
+            g.CopyFromScreen((int)Math.Round(origin.X), (int)Math.Round(origin.Y), 0, 0,
                 new System.Drawing.Size(w, h));
             bmp.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
             return $"ok {w}x{h}";
@@ -296,6 +351,111 @@ public partial class App : Application
     /// 自检：把侧栏分隔条用真实鼠标事件拖动一段距离，量拖动前后的侧栏宽度。
     /// 窗口必须真正显示在屏幕内并激活，否则注入的鼠标事件落不到控件上。
     /// </summary>
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    private const uint KeyEventKeyUp = 0x0002;
+
+    /// <summary>模拟按下并松开 Ctrl+Alt+Break（全屏退出热键）。</summary>
+    private static void SendCtrlAltBreak()
+    {
+        const byte vkControl = 0x11;
+        const byte vkMenu = 0x12;
+        const byte vkCancel = 0x03;
+
+        keybd_event(vkControl, 0, 0, UIntPtr.Zero);
+        keybd_event(vkMenu, 0, 0, UIntPtr.Zero);
+        keybd_event(vkCancel, 0, 0, UIntPtr.Zero);
+        keybd_event(vkCancel, 0, KeyEventKeyUp, UIntPtr.Zero);
+        keybd_event(vkMenu, 0, KeyEventKeyUp, UIntPtr.Zero);
+        keybd_event(vkControl, 0, KeyEventKeyUp, UIntPtr.Zero);
+    }
+
+    /// <summary>
+    /// 自检：依次走「普通 → 最大化布局 → 全屏 → 还原」，量每一步的面板可见性与窗口样式。
+    /// </summary>
+    private async Task RunUiModesAsync(string reportPath)    {
+        var report = new StringBuilder();
+
+        try
+        {
+            var window = new MainWindow
+            {
+                SuppressConfigSave = true,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen
+            };
+
+            window.Show();
+            window.Activate();
+            window.UpdateLayout();
+            await Task.Delay(700);
+
+            var stem = Path.Combine(
+                Path.GetDirectoryName(reportPath) ?? Path.GetTempPath(),
+                Path.GetFileNameWithoutExtension(reportPath));
+
+            report.AppendLine(window.ModeSnapshot("INIT"));
+            var initOk = window.SidebarVisible && window.StatusBarVisible && window.TabBarVisible;
+            var normalContentWidth = window.ContentWidth;
+
+            window.SetLayoutMaximizedForTest(true);
+            await Task.Delay(600);
+            report.AppendLine(window.ModeSnapshot("MAX"));
+            report.AppendLine($"SHOT_MAX={CaptureScreen(window, stem + ".max.png")}");
+            var maxOk = !window.SidebarVisible && !window.StatusBarVisible
+                        && window.TabBarVisible && window.ContentWidth > normalContentWidth;
+
+            window.SetFullscreenForTest(true);
+            await Task.Delay(1400);
+            report.AppendLine(window.ModeSnapshot("FULL"));
+            report.AppendLine($"SHOT_FULL={CaptureScreen(window, stem + ".full.png")}");
+            var fullOk = !window.SidebarVisible && !window.StatusBarVisible && !window.TabBarVisible
+                         && window.WindowStyle == WindowStyle.None
+                         && window.WindowState == WindowState.Maximized;
+
+            // 全屏后窗口上没有任何按钮，退出只能靠系统级热键，所以真的按一次 Ctrl+Alt+Break
+            SendCtrlAltBreak();
+            await Task.Delay(1200);
+            var hotkeyOk = window.WindowStyle == WindowStyle.SingleBorderWindow
+                           && window.TabBarVisible;
+            report.AppendLine($"HOTKEY_EXIT={hotkeyOk}");
+
+            if (!hotkeyOk)
+            {
+                window.SetFullscreenForTest(false);
+                await Task.Delay(400);
+            }
+
+            window.SetLayoutMaximizedForTest(false);
+            await Task.Delay(600);
+            report.AppendLine(window.ModeSnapshot("RESTORED"));
+            var restoredOk = window.SidebarVisible && window.StatusBarVisible
+                             && window.TabBarVisible
+                             && window.WindowStyle == WindowStyle.SingleBorderWindow
+                             && window.WindowState == WindowState.Normal;
+
+            var pass = initOk && maxOk && fullOk && hotkeyOk && restoredOk;
+
+            report.AppendLine($"INIT_OK={initOk}");
+            report.AppendLine($"MAX_OK={maxOk}");
+            report.AppendLine($"FULL_OK={fullOk}");
+            report.AppendLine($"HOTKEY_OK={hotkeyOk}");
+            report.AppendLine($"RESTORED_OK={restoredOk}");
+            report.AppendLine($"RESULT={(pass ? "ok" : "fail")}");
+
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(pass ? 0 : 8);
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"RESULT=exception: {ex.Message}");
+            TryWrite(reportPath, report.ToString());
+            Shutdown(9);
+        }
+    }
+
     private async Task RunUiDragAsync(string reportPath, int delta)
     {
         var report = new StringBuilder();

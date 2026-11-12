@@ -43,14 +43,16 @@ RDP 客户端不能"从零手写"。完整的 RDP 协议栈涉及 X.224 / MCS �
 
 **界面**
 
-- 不设独立顶栏：标签栏左端是标签，右端直接是「测试连通性 / 连接 / 断开当前会话」，桌面区域最大化
+- 不设独立顶栏：标签栏左端是标签，右端是「最大化 / 全屏 / 测试连通性 / 连接」，桌面区域最大化
+- **最大化**：隐藏侧栏与状态栏，画面铺满窗口客户区，窗口标题栏与标签栏保留（否则没地方点回来）
+- **全屏**：连标题栏一起藏掉、铺满整块屏幕（含任务栏），等同于 mstsc 的全屏；按 **Ctrl+Alt+Break** 退出
 - 左侧会话列表 + 右侧多标签页，每个会话一个标签，可并行连接、随时切换
 - 会话上右键出菜单：**连接 / 断开 / 重新连接**；断开与重连只在该主机有活动会话时可点
 - 侧栏宽度可拖动调整，会记住上次的宽度（存 `%APPDATA%\RemoteDesk\ui.json`）
 - 侧栏与内容之间只留 1px 分割线，分隔条底色与侧栏一致，不像一条亮缝
 - 顶部标签栏、配置页内层的「目标 / 代理 / …」标签栏都用与侧栏同一套深色，连成一条深色顶条
 - 配置页与运行中的会话页同处一套标签体系
-- 底部状态栏显示当前会话与隧道入口，不占用桌面区域
+- **会话页没有自己的工具条**：连接状态、目标/隧道端点、「重新连接 / 断开」全在底部状态栏，画面从标签栏下方直接开始
 - 自绘深色主题，程序图标与窗口标题统一为 RemoteDeskQR
 
 **代理支持**
@@ -238,6 +240,13 @@ publish/RemoteDeskQR.exe --ui-drag %TEMP%\rd-drag.txt 120
 
 # 右键菜单自检：在第一个会话上打真实右键，回读菜单状态并截图
 publish/RemoteDeskQR.exe --ui-menu %TEMP%\rd-menu.txt
+
+# 显示模式自检：普通 → 最大化布局 → 全屏 → 还原，量面板可见性与窗口样式，
+# 并真的按一次 Ctrl+Alt+Break 验证全屏热键退出
+publish/RemoteDeskQR.exe --ui-modes %TEMP%\rd-modes.txt
+
+# 活体会话下的全屏：连上后切最大化布局、全屏、再还原，比对远端分辨率是否跟随
+publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-fs.txt <密码> --ui-fs
 ```
 
 ---
@@ -285,6 +294,21 @@ publish/RemoteDeskQR.exe --ui-menu %TEMP%\rd-menu.txt
   隐式 `TextBlock` 样式（局部作用域胜出），用 `AncestorType` 绑定回控件的前景色；直接给 `ContentPresenter`
   设 `TextBlock.Foreground` 没用，那只是继承值。
 - **关会话要先断开再析构。** `Panel.Dispose()` 会连带销毁 AxHost 持有的 COM 对象，之后 `Disconnect()` 就是在已释放对象上调用。顺序：移出可视树 → 控件自己走完 RDP 断开 → 再 Dispose。
+
+**最大化布局 / 全屏**
+
+- **全屏必须按「`WindowStyle=None` → 回到 `Normal` → `Maximized`」的顺序改。** 已经最大化的窗口直接改
+  `WindowStyle` 会沿用按「带边框」算出的工作区尺寸，结果既铺不满屏幕、也盖不住任务栏。
+- **全屏时不要指望 `Esc`。** 键盘被内嵌的 RDP 控件拿走，WPF 根本收不到按键，所以用 `RegisterHotKey`
+  注册系统级热键 `Ctrl+Alt+Break`（与 mstsc 一致），在 `HwndSource` 的 `WndProc` 里处理 `WM_HOTKEY`。
+  `Esc` 只作为焦点还在 WPF 上时的兜底。
+- **「最大化」与「全屏」是两个不同的东西**：前者只藏侧栏 + 状态栏，保留窗口标题栏与标签栏（否则没有
+  入口点回来）；后者连窗口边框、标签栏一起藏掉。两者都用同一套 `ApplyChrome()` 算可见性，避免状态互相打架。
+- **折叠侧栏列时先放掉 `MinWidth`。** 列上设了 `MinWidth=180` 时，`Width=0` 依然会被撑到 180。
+- **全屏后 RDP 控件会跟着变大**，走的是和拖动窗口边框同一条 `UpdateSessionDisplaySettings` 路径，
+  实测 1264×720 → 1920×1080 → 退回 1042×686，全程 `Connected=1`、隧道端口不变。
+- **截图取景要用客户区尺寸**（`window.Content` 的 `ActualWidth/Height`）和 `PointToScreen(0,0)`，
+  用 `Window.ActualHeight` 会把标题栏高度算进去、连带截进窗口下方别的程序。
 
 **.rdp 与凭据**
 
