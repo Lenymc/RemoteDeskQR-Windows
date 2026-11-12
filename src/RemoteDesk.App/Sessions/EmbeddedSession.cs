@@ -246,6 +246,38 @@ public sealed class EmbeddedSession : IAsyncDisposable
             "当前系统的远程桌面控件不支持动态改分辨率，窗口缩放后画面将按比例拉伸。");
     }
 
+    /// <summary>
+    /// 全屏气泡里手动选定的固定分辨率：直接把远端画布改成指定像素，不受「动态分辨率」
+    /// 开关约束。返回 false 表示当前没有活动连接（新值会在下次 Connect 时生效）。
+    /// </summary>
+    public bool ForceDisplaySize(int width, int height)
+    {
+        var w = ClampDimension(width);
+        var h = ClampDimension(height);
+
+        _displayWidth = w;
+        _displayHeight = h;
+
+        if (State != RemoteSessionState.Connected || Host.Ocx is not { } ocx)
+        {
+            return false;
+        }
+
+        return ComDyn.TryInvoke7(ocx, "UpdateSessionDisplaySettings", w, h, w, h, 100, 100, 0);
+    }
+
+    /// <summary>回到「跟随窗口尺寸」的自适应分辨率。</summary>
+    public void FollowHostSize()
+    {
+        Profile.Options.DynamicResolution = true;
+
+        var size = Host.ClientSize;
+        if (size.Width >= MinDimension && size.Height >= MinDimension)
+        {
+            UpdateDisplaySize(size.Width, size.Height);
+        }
+    }
+
     /// <summary>把界面上的选项逐条映射到控件属性。</summary>
     private void Configure(ConnectionProfile profile, TunnelServer tunnel)
     {

@@ -13,6 +13,15 @@ internal sealed class UiState
 
     public double SidebarWidth { get; set; } = DefaultSidebarWidth;
 
+    /// <summary>全屏气泡贴哪条边（默认右边）。</summary>
+    public bool BubbleOnLeft { get; set; }
+
+    /// <summary>全屏气泡竖直位置，按屏幕高度的比例存，换显示器也能落在相对位置。</summary>
+    public double BubbleTopRatio { get; set; } = 0.5;
+
+    /// <summary>气泡不透明度（0.2 ~ 1.0），在气泡面板里可调。</summary>
+    public double BubbleOpacity { get; set; } = 0.5;
+
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "RemoteDesk",

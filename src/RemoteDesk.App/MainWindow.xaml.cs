@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using RemoteDesk.App.Sessions;
 using RemoteDesk.App.ViewModels;
 using RemoteDesk.App.Views;
@@ -46,6 +47,23 @@ public partial class MainWindow : Window
         // 恢复上次拖出来的侧栏宽度
         SidebarColumn.Width = new GridLength(
             Math.Clamp(_uiState.SidebarWidth, SidebarColumn.MinWidth, SidebarColumn.MaxWidth));
+
+        // 气泡贴在内容区右缘，内容区尺寸或窗口位置一变就得重新贴
+        ContentHost.SizeChanged += (_, _) => RepositionBubble();
+        LocationChanged += (_, _) => RepositionBubble();
+
+        // 最小化时气泡跟窗口一起收起来；从任务栏还原后如果还在最大化/全屏，要重新贴回去
+        StateChanged += (_, _) =>
+        {
+            if (WindowState == WindowState.Minimized)
+            {
+                _bubble?.HideBubble();
+            }
+            else if (_layoutMaximized || _fullscreen)
+            {
+                UpdateFloatingBubble();
+            }
+        };
     }
 
     private void OnSidebarSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -64,12 +82,15 @@ public partial class MainWindow : Window
     }
 
     // ================= 最大化布局 / 全屏 =================
-    // 最大化布局：只藏侧栏和状态栏，窗口边框、标题栏、标签栏都留着（否则没有地方点回来）。
-    // 全屏：连标题栏一起藏掉铺满整块屏幕，退出靠系统级热键 Ctrl+Alt+Break——
+    // 最大化布局：侧栏、状态栏、标签栏统统隐藏，只留窗口标题栏和整块远端画面。
+    //             退出靠右上角那颗半透明「还原」胶囊，或 Esc / Ctrl+Alt+Break。
+    // 全屏：连标题栏一起藏掉铺满整块屏幕，退出同样靠系统级热键 Ctrl+Alt+Break——
     //       全屏时键盘被远端 RDP 控件接管，WPF 这边收不到 Esc。
 
     private bool _layoutMaximized;
     private bool _fullscreen;
+    private int _hotkeyCount;
+    private FullscreenBubble? _bubble;
     private WindowStyle _savedWindowStyle;
     private WindowState _savedWindowState;
     private ResizeMode _savedResizeMode;
@@ -77,8 +98,7 @@ public partial class MainWindow : Window
     private IntPtr _hwnd;
     private HwndSource? _hwndSource;
 
-    private const int HotkeyFullscreen = 0x9001;
-    private const uint ModAlt = 0x0001;
+    private const int HotkeyFullscreen = 0x9001;    private const uint ModAlt = 0x0001;
     private const uint ModControl = 0x0002;
     private const uint VkCancelOrBreak = 0x03;
     private const int WmHotkey = 0x0312;
@@ -107,10 +127,21 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WmHotkey && wParam.ToInt32() == HotkeyFullscreen && _fullscreen)
+        if (msg == WmHotkey && wParam.ToInt32() == HotkeyFullscreen)
         {
-            ExitFullscreen();
-            handled = true;
+            _hotkeyCount++;
+
+            // 逐级退出：先退全屏（回到最大化布局），再退最大化布局。
+            if (_fullscreen)
+            {
+                ExitFullscreen();
+                handled = true;
+            }
+            else if (_layoutMaximized)
+            {
+                SetLayoutMaximized(false);
+                handled = true;
+            }
         }
 
         return IntPtr.Zero;
@@ -118,12 +149,22 @@ public partial class MainWindow : Window
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        // 焦点在 WPF 这边时（还没连上/PDA 面板），Esc 也能退出全屏
-        if (_fullscreen && e.Key == Key.Escape)
+        // 焦点在 WPF 这边时（还没连上/焦点在配置页），Esc 也能逐级退出
+        if (e.Key == Key.Escape)
         {
-            ExitFullscreen();
-            e.Handled = true;
-            return;
+            if (_fullscreen)
+            {
+                ExitFullscreen();
+                e.Handled = true;
+                return;
+            }
+
+            if (_layoutMaximized)
+            {
+                SetLayoutMaximized(false);
+                e.Handled = true;
+                return;
+            }
         }
 
         base.OnPreviewKeyDown(e);
@@ -211,7 +252,7 @@ public partial class MainWindow : Window
     {
         var hideSidebar = _layoutMaximized || _fullscreen;
         var hideStatusBar = _layoutMaximized || _fullscreen;
-        var hideTabBar = _fullscreen;
+        var hideTabBar = _layoutMaximized || _fullscreen;
 
         var sidebarVisibility = hideSidebar ? Visibility.Collapsed : Visibility.Visible;
         SidebarPanel.Visibility = sidebarVisibility;
@@ -231,8 +272,222 @@ public partial class MainWindow : Window
         StatusBarHost.Visibility = hideStatusBar ? Visibility.Collapsed : Visibility.Visible;
         TabBarHost.Visibility = hideTabBar ? Visibility.Collapsed : Visibility.Visible;
 
+        // 标签栏全藏了，退出只能靠悬浮气泡（或 Esc / Ctrl+Alt+Break）
+        UpdateFloatingBubble();
+
         MaximizeLayoutButton.Content = _layoutMaximized ? "还原" : "最大化";
         FullscreenButton.Content = _fullscreen ? "退出全屏" : "全屏";
+    }
+
+    // ================= 最大化 / 全屏共用的悬浮气泡 =================
+    // 两种模式下侧栏、状态栏、标签栏都会藏起来，界面上唯一还能点的就是贴在内容区
+    // 右缘的那颗半透明气泡：每 10 秒显示一次连接延迟，单击弹出显示设置，
+    // 可以改分辨率、颜色深度，也能直接退出当前显示模式。
+
+    private void UpdateFloatingBubble()
+    {
+        if (!_layoutMaximized && !_fullscreen)
+        {
+            if (_bubble is { } closing)
+            {
+                closing.HideBubble();
+                _uiState.BubbleOnLeft = !closing.OnRight;
+                _uiState.BubbleTopRatio = closing.TopRatio;
+
+                if (!SuppressConfigSave)
+                {
+                    _uiState.Save();
+                }
+            }
+
+            return;
+        }
+
+        if (_bubble is null)
+        {
+            _bubble = new FullscreenBubble { Owner = this };
+            _bubble.LatencyProbe = ProbeLatencyAsync;
+            _bubble.ExitModeRequested += (_, _) => ExitCurrentDisplayMode();
+            _bubble.MinimizeRequested += (_, _) => MinimizeMainWindow();
+            _bubble.ResolutionChosen += async (_, size) => await ApplyResolutionAsync(size);
+            _bubble.ColorDepthChosen += async (_, depth) => await ApplyColorDepthAsync(depth);
+            _bubble.OpacityChosen += (_, value) =>
+            {
+                _uiState.BubbleOpacity = value;
+
+                if (!SuppressConfigSave)
+                {
+                    _uiState.Save();
+                }
+            };
+            _bubble.SetOpacity(_uiState.BubbleOpacity);
+        }
+
+        _bubble.SetMode(_fullscreen);
+        SyncBubbleOptions();
+        _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio);
+        _bubble.ShowBubble();
+
+        // 全屏/最大化刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RepositionBubble));
+    }
+
+    private void RepositionBubble()
+    {
+        if (_bubble is { IsVisible: true } bubble)
+        {
+            // 用气泡自己记住的锚点，别用 _uiState：用户这一次刚拖过还没保存
+            bubble.Place(ContentBounds(), bubble.OnRight, bubble.TopRatio);
+        }
+    }
+
+    /// <summary>内容区在屏幕坐标系里的矩形（DIP）。气泡贴着它的右缘。</summary>
+    private Rect ContentBounds()
+    {
+        if (ContentHost.ActualWidth <= 0 || ContentHost.ActualHeight <= 0)
+        {
+            return new Rect(0, 0, 800, 600);
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(ContentHost);
+        var p0 = ContentHost.PointToScreen(new Point(0, 0));
+        var p1 = ContentHost.PointToScreen(
+            new Point(ContentHost.ActualWidth, ContentHost.ActualHeight));
+
+        // PointToScreen 是设备像素，Window.Left/Top 要 DIP，按当前 DPI 换算
+        return new Rect(
+            p0.X / dpi.DpiScaleX,
+            p0.Y / dpi.DpiScaleY,
+            Math.Max(1, (p1.X - p0.X) / dpi.DpiScaleX),
+            Math.Max(1, (p1.Y - p0.Y) / dpi.DpiScaleY));
+    }
+
+    private void ExitCurrentDisplayMode()
+    {
+        if (_fullscreen)
+        {
+            ExitFullscreen();
+        }
+        else if (_layoutMaximized)
+        {
+            SetLayoutMaximized(false);
+        }
+    }
+
+    /// <summary>气泡面板里的「最小化」：主窗口收进任务栏，会话与隧道都保持不动。</summary>
+    private void MinimizeMainWindow()
+    {
+        _bubble?.HideBubble();
+        WindowState = WindowState.Minimized;
+    }
+
+    /// <summary>沿当前路径测一次连接延迟（走同一个代理，不含 RDP 协商）。</summary>
+    private async Task<int?> ProbeLatencyAsync()
+    {
+        if (_activeKey is not ConnectionProfile profile)
+        {
+            return null;
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var probe = await ConnectivityTester.TestAsync(
+            profile.Proxy, profile.Host, profile.Port, cts.Token);
+
+        return probe.Success ? (int)Math.Round(probe.Elapsed.TotalMilliseconds) : null;
+    }
+
+    private void SyncBubbleOptions()
+    {
+        if (_bubble is null || _activeKey is not ConnectionProfile profile)
+        {
+            _bubble?.SyncOptions(true, 0, 0, 0);
+            return;
+        }
+
+        _bubble.SyncOptions(profile.Options.DynamicResolution,
+            profile.Options.DesktopWidth, profile.Options.DesktopHeight,
+            profile.Options.ColorDepth);
+    }
+
+    /// <summary>气泡里选了分辨率：0×0 表示回到跟随窗口。</summary>
+    private async Task ApplyResolutionAsync(Size size)
+    {
+        if (_activeKey is not ConnectionProfile profile || _bubble is null)
+        {
+            return;
+        }
+
+        var options = profile.Options;
+        var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
+
+        if (size.Width <= 0 || size.Height <= 0)
+        {
+            options.DynamicResolution = true;
+            session?.FollowHostSize();
+            _bubble.Note("已切回自适应（跟随窗口尺寸）");
+        }
+        else
+        {
+            var w = (int)size.Width;
+            var h = (int)size.Height;
+
+            options.DynamicResolution = false;
+            options.DesktopWidth = w;
+            options.DesktopHeight = h;
+
+            var applied = session?.ForceDisplaySize(w, h) ?? false;
+            _bubble.Note(applied
+                ? $"已改为 {w}×{h}"
+                : $"{w}×{h} 已记录，下次连接生效");
+        }
+
+        _vm.Save();
+        SyncBubbleOptions();
+        await Task.CompletedTask;
+    }
+
+    /// <summary>气泡里选了颜色深度：色深不能在会话中改，只能重连一次。</summary>
+    private async Task ApplyColorDepthAsync(int depth)
+    {
+        if (_activeKey is not ConnectionProfile profile || _bubble is null)
+        {
+            return;
+        }
+
+        if (profile.Options.ColorDepth == depth)
+        {
+            return;
+        }
+
+        var running = _sessionViews.TryGetValue(profile, out var view)
+                      && view.Session?.State == RemoteSessionState.Connected;
+
+        if (running)
+        {
+            var answer = MessageBox.Show(this,
+                $"把颜色深度改成 {depth} 位需要重新连接「{profile.DisplayTitle}」，当前会话会中断。\n\n继续吗？",
+                "修改颜色深度", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+
+            if (answer != MessageBoxResult.OK)
+            {
+                return;
+            }
+        }
+
+        profile.Options.ColorDepth = depth;
+        _vm.Save();
+        SyncBubbleOptions();
+
+        if (running)
+        {
+            _bubble.Note($"正在按 {depth} 位重连…");
+            await ReconnectAsync(profile);
+            _bubble.Note($"已按 {depth} 位重新连接");
+        }
+        else
+        {
+            _bubble.Note($"已记录 {depth} 位，下次连接生效");
+        }
     }
 
     // ---- 自检入口 ----
@@ -253,14 +508,22 @@ public partial class MainWindow : Window
 
     internal string ModeSnapshot(string tag) =>
         $"{tag}: sidebar={SidebarPanel.Visibility} status={StatusBarHost.Visibility}"
-        + $" tab={TabBarHost.Visibility} sideW={SidebarColumn.ActualWidth:F0}"
-        + $" contentW={ContentColumn.ActualWidth:F0} style={WindowStyle} state={WindowState}";
+        + $" tab={TabBarHost.Visibility} bubble={BubbleVisible} panel={BubblePanelOpen}"
+        + $" sideW={SidebarColumn.ActualWidth:F0}"
+        + $" contentW={ContentColumn.ActualWidth:F0} style={WindowStyle} state={WindowState}"
+        + $" hotkeys={_hotkeyCount}";
 
     internal bool SidebarVisible => SidebarPanel.Visibility == Visibility.Visible;
 
     internal bool StatusBarVisible => StatusBarHost.Visibility == Visibility.Visible;
 
     internal bool TabBarVisible => TabBarHost.Visibility == Visibility.Visible;
+
+    internal bool BubbleVisible => _bubble is { IsVisible: true };
+
+    internal bool BubblePanelOpen => _bubble?.PanelOpen == true;
+
+    internal string BubbleLatencyText => _bubble?.LatencyLabel ?? string.Empty;
 
     internal double ContentWidth => ContentColumn.ActualWidth;
 
@@ -325,6 +588,91 @@ public partial class MainWindow : Window
 
         return (before, SidebarColumn.ActualWidth);
     }
+
+    /// <summary>
+    /// 自检用：真点一下右缘的悬浮气泡，确认它在 RDP 控件（HwndHost）图层之上确实能收到
+    /// 鼠标。返回显示设置面板是否被点开。
+    /// </summary>
+    internal async Task<bool> ClickBubbleForTestAsync()
+    {
+        if (_bubble is not { IsVisible: true } bubble)
+        {
+            return false;
+        }
+
+        var local = new Point(bubble.Width / 2, bubble.Height / 2);
+        var screen = bubble.PointToScreen(local);
+
+        GetCursorPos(out var origin);
+        SetCursorPos((int)Math.Round(screen.X), (int)Math.Round(screen.Y));
+        await Task.Delay(180);
+
+        mouse_event(MouseLeftDown, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(90);
+        mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(400);
+
+        SetCursorPos(origin.X, origin.Y);
+
+        return bubble.PanelOpen;
+    }
+
+    /// <summary>自检用：不依赖鼠标，直接触发面板里的「退出最大化/全屏」。</summary>
+    internal void InvokeBubbleExitForTest() => _bubble?.InvokeExitForTest();
+
+    internal void ToggleBubblePanelForTest() => _bubble?.TogglePanelForTest();
+
+    internal void InvokeBubbleMinimizeForTest() => MinimizeMainWindow();
+
+    internal void SetBubbleOpacityForTest(int percent) => _bubble?.SetOpacity(percent / 100.0);
+
+    internal WindowState StateForTest
+    {
+        get => WindowState;
+        set => WindowState = value;
+    }
+
+    /// <summary>自检用：用真实鼠标把气泡往下拖一段，返回拖动前后的 Top。</summary>
+    internal async Task<(double Before, double After)> DragBubbleForTestAsync(int deltaY)
+    {
+        if (_bubble is not { IsVisible: true } bubble)
+        {
+            return (0, 0);
+        }
+
+        var before = bubble.Top;
+        var screen = bubble.PointToScreen(
+            new Point(Math.Max(1, bubble.Width / 2), Math.Max(1, bubble.Height / 2)));
+
+        var x0 = (int)Math.Round(screen.X);
+        var y0 = (int)Math.Round(screen.Y);
+
+        GetCursorPos(out var origin);
+        SetCursorPos(x0, y0);
+        await Task.Delay(150);
+
+        mouse_event(MouseLeftDown, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(120);
+
+        const int steps = 10;
+        for (var i = 1; i <= steps; i++)
+        {
+            SetCursorPos(x0, y0 + deltaY * i / steps);
+            await Task.Delay(30);
+        }
+
+        mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
+        await Task.Delay(300);
+        SetCursorPos(origin.X, origin.Y);
+
+        return (before, bubble.Top);
+    }
+
+    /// <summary>自检用：气泡面板里选一个分辨率（0×0 = 自适应）。</summary>
+    internal Task ChooseBubbleResolutionForTestAsync(int width, int height) =>
+        _bubble is null
+            ? Task.CompletedTask
+            : ApplyResolutionAsync(new Size(width, height));
 
     // ================= 标签页骨架 =================
 

@@ -235,6 +235,24 @@ public partial class App : Application
                 report.AppendLine(
                     $"SHOT_FULL={CaptureScreen(window, Path.ChangeExtension(reportPath, ".full.png"))}");
 
+                // 气泡面板：改一次固定分辨率，再切回自适应，验证远端画布真的跟着变
+                report.AppendLine("---- 气泡面板测试 ----");
+                window.ToggleBubblePanelForTest();
+                await Task.Delay(700);
+                report.AppendLine(window.ModeSnapshot("BUBBLE_PANEL"));
+                report.AppendLine($"SHOT_PANEL={CaptureScreen(window, Path.ChangeExtension(reportPath, ".panel.png"))}");
+
+                await window.ChooseBubbleResolutionForTestAsync(1600, 900);
+                await Task.Delay(2600);
+                report.AppendLine($"AFTER_FIXED_RES={window.ActiveSessionState}");
+
+                await window.ChooseBubbleResolutionForTestAsync(0, 0);
+                await Task.Delay(2600);
+                report.AppendLine($"AFTER_AUTO_RES={window.ActiveSessionState}");
+
+                window.ToggleBubblePanelForTest();
+                await Task.Delay(300);
+
                 window.SetFullscreenForTest(false);
                 window.SetLayoutMaximizedForTest(false);
                 await Task.Delay(1400);
@@ -396,36 +414,98 @@ public partial class App : Application
                 Path.GetFileNameWithoutExtension(reportPath));
 
             report.AppendLine(window.ModeSnapshot("INIT"));
-            var initOk = window.SidebarVisible && window.StatusBarVisible && window.TabBarVisible;
+            var initOk = window.SidebarVisible && window.StatusBarVisible
+                         && window.TabBarVisible && !window.BubbleVisible;
             var normalContentWidth = window.ContentWidth;
+
+            // 最大化布局：侧栏、状态栏、标签栏全藏，只留画面 + 右缘的悬浮气泡
+            window.SetLayoutMaximizedForTest(true);
+            await Task.Delay(700);
+            report.AppendLine(window.ModeSnapshot("MAX"));
+            report.AppendLine($"SHOT_MAX={CaptureScreen(window, stem + ".max.png")}");
+
+            // 没连会话时气泡不该展开，等它收回半圆后再拍一张，确认形状是贴在边上的半圆
+            await Task.Delay(1200);
+            report.AppendLine($"SHOT_MAX_COLLAPSED={CaptureScreen(window, stem + ".collapsed.png")}");
+
+            var maxOk = !window.SidebarVisible && !window.StatusBarVisible
+                        && !window.TabBarVisible && window.BubbleVisible
+                        && window.ContentWidth > normalContentWidth;
+
+            // 真实鼠标把气泡往下拖 60px：验证拖动链路（松手后吸回右边缘、竖直位置跟着走）
+            var (dragBefore, dragAfter) = await window.DragBubbleForTestAsync(60);
+            report.AppendLine($"BUBBLE_DRAG={dragBefore:F0}->{dragAfter:F0}");
+            var dragOk = Math.Abs(dragAfter - dragBefore) > 20;
+
+            // 真点一下气泡：它是个独立顶层窗口，验证鼠标确实落在它上面（而不是被 RDP 控件吃掉）
+            var bubbleOk = await window.ClickBubbleForTestAsync();
+            await Task.Delay(500);
+            report.AppendLine(window.ModeSnapshot("BUBBLE_CLICKED"));
+            report.AppendLine($"SHOT_BUBBLE={CaptureScreen(window, stem + ".bubble.png")}");
+            bubbleOk = bubbleOk && window.BubblePanelOpen && window.BubbleVisible;
+
+            // 面板里的透明度滑杆（拉到 25%）
+            window.SetBubbleOpacityForTest(25);
+            await Task.Delay(500);
+            report.AppendLine($"SHOT_OPACITY={CaptureScreen(window, stem + ".opacity.png")}");
+            window.SetBubbleOpacityForTest(50);
+            await Task.Delay(300);
+
+            // 面板里的「最小化」：窗口收进任务栏、气泡跟着藏；从任务栏还原后气泡要自己回来
+            window.InvokeBubbleMinimizeForTest();
+            await Task.Delay(800);
+            report.AppendLine(
+                $"MINIMIZED: state={window.StateForTest} bubble={window.BubbleVisible}");
+            var minimizeOk = window.StateForTest == WindowState.Minimized && !window.BubbleVisible;
+
+            window.StateForTest = WindowState.Normal;
+            await Task.Delay(1000);
+            report.AppendLine(window.ModeSnapshot("RESTORED_FROM_MIN"));
+            minimizeOk = minimizeOk && window.BubbleVisible && !window.TabBarVisible;
+
+            // 面板里的「退出最大化」
+            window.InvokeBubbleExitForTest();
+            await Task.Delay(600);
+            report.AppendLine(window.ModeSnapshot("BUBBLE_EXIT"));
+            bubbleOk = bubbleOk && window.SidebarVisible && window.StatusBarVisible
+                       && window.TabBarVisible && !window.BubbleVisible;
+
+            if (!bubbleOk)
+            {
+                window.SetLayoutMaximizedForTest(false);
+                await Task.Delay(400);
+            }
 
             window.SetLayoutMaximizedForTest(true);
             await Task.Delay(600);
-            report.AppendLine(window.ModeSnapshot("MAX"));
-            report.AppendLine($"SHOT_MAX={CaptureScreen(window, stem + ".max.png")}");
-            var maxOk = !window.SidebarVisible && !window.StatusBarVisible
-                        && window.TabBarVisible && window.ContentWidth > normalContentWidth;
 
             window.SetFullscreenForTest(true);
             await Task.Delay(1400);
             report.AppendLine(window.ModeSnapshot("FULL"));
             report.AppendLine($"SHOT_FULL={CaptureScreen(window, stem + ".full.png")}");
             var fullOk = !window.SidebarVisible && !window.StatusBarVisible && !window.TabBarVisible
+                         && window.BubbleVisible
                          && window.WindowStyle == WindowStyle.None
                          && window.WindowState == WindowState.Maximized;
 
-            // 全屏后窗口上没有任何按钮，退出只能靠系统级热键，所以真的按一次 Ctrl+Alt+Break
+            // 全屏后窗口上没有任何按钮，退出只能靠系统级热键，所以真的按两次 Ctrl+Alt+Break：
+            // 第一次回到最大化布局，第二次回到普通布局
             SendCtrlAltBreak();
             await Task.Delay(1200);
+            report.AppendLine(window.ModeSnapshot("HOTKEY_1"));
             var hotkeyOk = window.WindowStyle == WindowStyle.SingleBorderWindow
-                           && window.TabBarVisible;
-            report.AppendLine($"HOTKEY_EXIT={hotkeyOk}");
+                           && !window.TabBarVisible && window.BubbleVisible;
 
             if (!hotkeyOk)
             {
                 window.SetFullscreenForTest(false);
                 await Task.Delay(400);
             }
+
+            SendCtrlAltBreak();
+            await Task.Delay(1000);
+            report.AppendLine(window.ModeSnapshot("HOTKEY_2"));
+            hotkeyOk = hotkeyOk && window.TabBarVisible && !window.BubbleVisible;
 
             window.SetLayoutMaximizedForTest(false);
             await Task.Delay(600);
@@ -435,10 +515,14 @@ public partial class App : Application
                              && window.WindowStyle == WindowStyle.SingleBorderWindow
                              && window.WindowState == WindowState.Normal;
 
-            var pass = initOk && maxOk && fullOk && hotkeyOk && restoredOk;
+            var pass = initOk && maxOk && dragOk && bubbleOk && minimizeOk && fullOk && hotkeyOk
+                       && restoredOk;
 
             report.AppendLine($"INIT_OK={initOk}");
             report.AppendLine($"MAX_OK={maxOk}");
+            report.AppendLine($"DRAG_OK={dragOk}");
+            report.AppendLine($"BUBBLE_OK={bubbleOk}");
+            report.AppendLine($"MINIMIZE_OK={minimizeOk}");
             report.AppendLine($"FULL_OK={fullOk}");
             report.AppendLine($"HOTKEY_OK={hotkeyOk}");
             report.AppendLine($"RESTORED_OK={restoredOk}");

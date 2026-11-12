@@ -10,6 +10,8 @@
         FontFamily="Microsoft YaHei UI, Segoe UI"
         TextOptions.TextFormattingMode="Display">
 
+    <Window.Resources />
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
