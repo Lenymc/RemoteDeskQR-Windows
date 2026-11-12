@@ -1,0 +1,39 @@
+# qr-remote-desktop 项目长期须知
+
+## 版本号命名规则（Qiao 2026-11-12 定，必须遵守）
+
+```
+v<大版本>.<月>.<日><同日序号>
+```
+
+- 例：`v1.11.12a` = 大版本 1、11 月 12 日、当天第 a 个版本
+- 同一天再发第二个版本就是 `b`，再下一个 `c`
+- 月、日**不补零**（11 月写 `11`，12 日写 `12`；1 月写 `1`、5 日写 `5`）
+- 不要用语义化 `MAJOR.MINOR.PATCH`（如 `v1.12.1`），本项目已明确弃用
+
+发布流程：commit → `git push origin main` → `git tag -a <版本> -m ...` → push tag
+→ Gitea API 建 release（`POST /api/v1/repos/qiao/qr-remote-desktop/releases`）
+→ 传附件（字段名必须是 `attachment`，不是 `file`）。
+
+## 构建与发布环境
+
+- .NET SDK 在 `D:\dotnet`，PATH 里的 `C:\Program Files\dotnet` 只有运行时。
+  必须用绝对路径：`/d/dotnet/dotnet.exe build RemoteDesk.sln -c Release`
+- 发布统一**依赖框架（framework-dependent）**模式，不带运行时：
+  `/d/dotnet/dotnet.exe publish src/RemoteDesk.App -c Release -o publish`
+- `publish.zip` 不入库（`.gitignore` 只忽略 `publish/` 目录），作为 Gitea release 附件分发。
+- Git 身份是**仓库级**配置：`qiao / qiao.dun@139.com`（全局未配）。
+
+## 已解决的关键坑（改代码时别踩回去）
+
+1. **白屏 + `tunnelConns=0`** → `app.manifest` 缺 `Microsoft.Windows.Common-Controls` v6 依赖，
+   进程没 SxS 激活上下文，ActiveX 控件能创建但不拨号。清单里那段 `<dependency>` 不能删。
+2. **连接前弹「网站正在尝试启动远程连接」** → `ConnectionWarningDialogGuard` 挂 WH_CBT 钩子
+   自动点 IDOK。`GetCurrentThreadId` 的 DllImport 必须是 `kernel32.dll`，写成 user32 会直接连接失败。
+3. 本机 `mstscax.dll` 只暴露到 `IMsRdpClient2` 时代 API：`ShowRedirectionWarningDialog` /
+   `TrustedZoneSite` / `IMsRdpExtendedSettings` 全部不可用，别指望靠属性压掉弹窗。
+
+## 用户偏好
+
+- 不做变异测试；全量回归前必须先问。
+- 沟通用中文，简洁直接，不必反复确认。
