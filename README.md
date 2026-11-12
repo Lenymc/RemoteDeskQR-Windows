@@ -7,6 +7,8 @@
 
 ![内嵌会话](docs/screenshot-session.png)
 
+![启动首页：九宫格展示已配置的远程主机](docs/screenshot-home.png)
+
 ![配置界面](docs/screenshot-main.png)
 
 ![最大化布局下的悬浮气泡](docs/screenshot-bubble.png)
@@ -55,8 +57,14 @@ RDP 客户端不能"从零手写"。完整的 RDP 协议栈涉及 X.224 / MCS �
     **气泡不透明度**（20%–100% 滑杆，只调气泡表面、不影响里面的文字）、**退出全屏 / 退出最大化**、**最小化窗口**
   - 可以按住拖动，松手吸回最近的左右边缘；位置、竖直比例、不透明度都会记住（存 `ui.json`）
   - 退出这两种模式也可以直接按 **Ctrl+Alt+Break**（与 mstsc 一致）或 `Esc`（焦点在 WPF 上时）
+- **启动首页是九宫格**：把已配置的远程主机按三列摆开（名称 / 地址 / 代理 / 运行状态），
+  单击卡片直接连接，右键有「连接 / 最大化连接 / 断开 / 重新连接」；「新建连接」在右上角
 - 左侧会话列表 + 右侧多标签页，每个会话一个标签，可并行连接、随时切换
-- 会话上右键出菜单：**连接 / 断开 / 重新连接**；断开与重连只在该主机有活动会话时可点
+- 会话上右键出菜单：**连接 / 最大化连接 / 断开 / 重新连接**；断开与重连只在该主机有活动会话时可点，
+  「最大化连接」= 连上之后直接进最大化布局，省得再点一次顶栏
+- **没有连上的会话时，「最大化 / 全屏」按钮是灰的**——进去只会看到空白或残影，也没有退出的入口
+- **连接断开超过 15 秒会自动退出最大化/全屏**，回到普通布局（重连成功则取消计时）
+- **网络抖动导致掉线会自动重连**：每 2~3 秒重试一次，总预算 15 秒；期间重连成功就继续用，超时就断开
 - 侧栏宽度可拖动调整，会记住上次的宽度（存 `%APPDATA%\RemoteDesk\ui.json`）
 - **窗口大小与位置会记住**：拖过边框、挪过位置后关掉再开，回到原处；上次是最大化就还开成最大化
 - 控件高度紧凑：标签栏 30px，输入框/下拉框/按钮的上下内边距压到 3~4px，一屏能多放两行配置
@@ -257,6 +265,10 @@ publish/RemoteDeskQR.exe --ui-menu %TEMP%\rd-menu.txt
 # 点「退出最大化」，最后按两次 Ctrl+Alt+Break 验证热键逐级退出
 publish/RemoteDeskQR.exe --ui-modes %TEMP%\rd-modes.txt
 
+# 首页 / 最大化连接自检：确认首页九宫格、卡片数、点卡片连上并进入最大化布局；
+# 随后验证「断开后自动重连」与「断开超 15 秒自动退出最大化」
+publish/RemoteDeskQR.exe --ui-home "192.168.43.53" %TEMP%\rd-home.txt
+
 # 窗口几何记忆自检：摆一个特定矩形 → 等防抖落盘 → 新开窗口验证还原 →
 # 再验证「最大化时存的是还原态矩形」。测试前后自动备份并还原 ui.json / profiles.json
 publish/RemoteDeskQR.exe --ui-geom %TEMP%\rd-geom.txt
@@ -280,6 +292,10 @@ publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-fs.txt <�
 **内嵌 RDP 控件（踩坑记录）**
 
 - **控件必须在「已挂进可见父窗口」之后才创建句柄。** 如果在没有父窗口时调用 `CreateControl()`，AxHost 会做一次没有容器的 OLE 就地激活，之后即使再挂到 `WindowsFormsHost` 里，控件表面上还活着，但 `IsHandleCreated` 永远是 false、`Connect()` 静默无事发生。正确顺序是：`Panel.Controls.Add(ax)` → `WindowsFormsHost.Child = panel` → 布局完成 → 等 `HandleCreated` → 再 `Connect()`。
+- **动态分辨率失败不要一票否决。** 连接刚建立、远端正在切换桌面时，`UpdateSessionDisplaySettings` 经常打不进去；
+  早期实现第一次失败就把 `_resizeUnsupported` 置真，整场会话都退化成「按比例缩放 + 灰边留白」，
+  远端任务栏被压到画面底边，看着就像本地状态栏花了。现在改成计失败次数、成功即清零，
+  并在 `Connected` 之后补推一次，保证远端画布与控件尺寸一致。
 - **`WindowsFormsHost` 不能是 `Collapsed`。** 隐藏状态下不会创建子窗口，上面的等待永远等不到。会话标签页一开始就让承载层可见，连接过程的画面由控件自己画（它本来就会显示系统原生的进度画面）。
 - **WPF 里同时存在 `System.Windows.Application` 和 `System.Windows.Forms.Application`**，跨 `UseWPF` + `UseWindowsForms` 的项目里必须写全名，否则 CS0104。
 - **不要用强类型互操作。** `aximp` / `tlbimp` 依赖 Windows SDK，且不同系统暴露的 `AdvancedSettings` 层数不一样（v2 / v3 / … / v9）。直接用 `IDispatch` 后期绑定，某个属性不存在就跳过，兼容性最好。
@@ -343,6 +359,23 @@ publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-fs.txt <�
   只改表面画刷的 alpha 才能做到「背景更透、内容还清楚」。
 - **气泡面板里的「最小化」只是把主窗口收进任务栏**，会话与隧道都不动；从任务栏还原后靠 `StateChanged`
   把气泡重新贴回内容区右缘（owned 窗口在宿主最小化时会被系统一起藏起来）。
+
+**首页九宫格**
+
+- `UniformGrid Columns="3"` 就是九宫格；但**卡片要显式给 `Height` + `VerticalAlignment=Top`**，
+  否则 `ScrollViewer` 会把内容拉到视口高度，一张卡片能把整行占满。
+- 卡片用 `ItemsControl` 而不是 `ListBox`：不需要选中态，单击即连接；右键菜单里的 `DataContext`
+  天然是那张卡片的 `ConnectionProfile`。
+- 右键时先把该主机设成 `SelectedProfile`，否则主窗口的「断开/重连」会作用在别的配置上。
+
+**连接生命周期**
+
+- **自动重连**只针对「非用户发起」的 `Disconnected`：用户点断开/关闭标签会先 `CancelAutoReconnect`。
+  循环里每次 `ReconnectAsync`（重建隧道 + 控件），预算 15 秒；成功即停，超时写一条日志后保持断开。
+- **断开 15 秒退出最大化/全屏**与自动重连共用同一个 15 秒窗口：重连成功就取消计时，失败则由计时器
+  把布局收回普通模式（全屏先退最大化，再退普通，与热键逐级退出保持一致）。
+- 只有「真的连上过」才启动这个计时（`_sawConnectedSession`），否则只开过程序、没连过任何主机的场景
+  会被无端踢出布局。
 
 **窗口位置与尺寸记忆**
 

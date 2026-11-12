@@ -31,7 +31,8 @@ public sealed class EmbeddedSession : IAsyncDisposable
     private TunnelServer? _tunnel;
     private bool _wasConnected;
     private bool _connectIssued;
-    private bool _resizeUnsupported;
+    private int _resizeFailures;
+    private bool _resizeWarned;
     private int _displayWidth;
     private int _displayHeight;
 
@@ -226,7 +227,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
 
         // 还没连上：值先记着，Connect 时会用新值发起会话。
-        if (State != RemoteSessionState.Connected || _resizeUnsupported)
+        if (State != RemoteSessionState.Connected)
         {
             return;
         }
@@ -238,12 +239,43 @@ public sealed class EmbeddedSession : IAsyncDisposable
 
         if (ComDyn.TryInvoke7(ocx, "UpdateSessionDisplaySettings", w, h, w, h, 100, 100, 0))
         {
+            _resizeFailures = 0;
             return;
         }
 
-        _resizeUnsupported = true;
-        _log(TunnelLogLevel.Warning,
-            "当前系统的远程桌面控件不支持动态改分辨率，窗口缩放后画面将按比例拉伸。");
+        // 失败不能一票否决：连接刚建立、远端正在切换桌面时这一下经常打不进去。
+        // 早期实现第一次失败就永久关掉动态分辨率，于是整场会话都退化成「缩放 + 留黑边」，
+        // 远端任务栏被压到画面底边，看着就像本地状态栏花了。
+        _resizeFailures++;
+
+        if (_resizeFailures >= 3 && !_resizeWarned)
+        {
+            _resizeWarned = true;
+            _log(TunnelLogLevel.Warning,
+                "远端连续拒绝动态改分辨率，窗口缩放后画面将按比例缩放显示（不再黑边裁切）。");
+        }
+    }
+
+    /// <summary>
+    /// 连接刚建立时补一次分辨率同步：Connect 之前设在控件上的 DesktopWidth/Height
+    /// 有时不会真正下发到远端，这里在 Connected 之后强推一次，保证远端画布与控件一致。
+    /// </summary>
+    private void ReapplyDisplaySize()
+    {
+        if (State != RemoteSessionState.Connected
+            || !Profile.Options.DynamicResolution
+            || Host.Ocx is not { } ocx
+            || _displayWidth < MinDimension
+            || _displayHeight < MinDimension)
+        {
+            return;
+        }
+
+        if (ComDyn.TryInvoke7(ocx, "UpdateSessionDisplaySettings",
+                _displayWidth, _displayHeight, _displayWidth, _displayHeight, 100, 100, 0))
+        {
+            _resizeFailures = 0;
+        }
     }
 
     /// <summary>
@@ -425,6 +457,10 @@ public sealed class EmbeddedSession : IAsyncDisposable
         {
             _wasConnected = true;
             Transition(RemoteSessionState.Connected, "已连接");
+
+            // 连上之后马上对齐一次远端画布，避免远端还停在连接时的旧分辨率、
+            // 控件只能按比例缩放 + 留边显示（远端任务栏会贴着画面底边）。
+            ReapplyDisplaySize();
             return;
         }
 

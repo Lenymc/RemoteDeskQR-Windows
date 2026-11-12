@@ -25,11 +25,15 @@ public partial class MainWindow : Window
 {
     private static readonly object ConfigTabKey = new();
 
+    /// <summary>启动首页（九宫格）。不可关闭，永远排在第一个标签。</summary>
+    private static readonly object HomeTabKey = new();
+
     private readonly MainViewModel _vm = new();
     private readonly Dictionary<ConnectionProfile, SessionTabView> _sessionViews = new();
     private readonly Dictionary<object, TabHeader> _tabHeaders = new();
 
     private ProfileEditor _editor = null!;
+    private HomeView _home = null!;
     private object _activeKey = ConfigTabKey;
     private readonly UiState _uiState = UiState.Load();
 
@@ -41,8 +45,12 @@ public partial class MainWindow : Window
         _vm.Load();
 
         BuildConfigTab();
+        BuildHomeTab();
         _vm.Log(TunnelLogLevel.Info, "就绪。左侧选会话，点「连接」即可在右侧标签页里打开桌面。");
         UpdateShellState();
+
+        // 还没连任何主机：最大化/全屏先禁用，连上之后由会话状态变化打开
+        TrackSessionAvailability();
 
         // 恢复上次拖出来的侧栏宽度
         SidebarColumn.Width = new GridLength(
@@ -97,6 +105,19 @@ public partial class MainWindow : Window
     // 存 RestoreBounds 才是用户心里那个「原来的窗口」。
 
     private DispatcherTimer? _geometrySaveTimer;
+    private DispatcherTimer? _disconnectExitTimer;
+
+    /// <summary>断开多久之后强制退出最大化/全屏。给重连留一点缓冲，免得刚断就跳回去。</summary>
+    private static readonly TimeSpan DisconnectExitDelay = TimeSpan.FromSeconds(15);
+
+    /// <summary>本窗口是否真的连上过。没连过就不该有「断开 15 秒」这套逻辑。</summary>
+    private bool _sawConnectedSession;
+
+    /// <summary>正在进行自动重连的会话（key = 配置），用来防止重复起循环。</summary>
+    private readonly Dictionary<ConnectionProfile, CancellationTokenSource> _autoReconnects = new();
+
+    /// <summary>自动重连总时长上限。</summary>
+    private static readonly TimeSpan AutoReconnectBudget = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// 还上次关闭时的窗口矩形。显示器换了、分辨率改了、副屏拔了都可能让旧坐标落在屏幕外，
@@ -300,8 +321,195 @@ public partial class MainWindow : Window
         base.OnPreviewKeyDown(e);
     }
 
+    /// <summary>当前是否有任何一个会话真的连着。没有的话最大化/全屏毫无意义。</summary>
+    private bool HasConnectedSession =>
+        _sessionViews.Values.Any(v => v.Session is { State: RemoteSessionState.Connected });
+
+    /// <summary>
+    /// 网络抖动 / 远端主动踢人时控件会自己掉成 Disconnected。
+    /// 这种「非用户发起」的断开自动重连，总预算 15 秒；到点还没连上就保持断开，
+    /// 交给 <see cref="TrackSessionAvailability"/> 把最大化/全屏收回去。
+    /// </summary>
+    private void WatchForAutoReconnect(ConnectionProfile profile, SessionTabView view)
+    {
+        if (view.Session is not { } session)
+        {
+            return;
+        }
+
+        if (session.State == RemoteSessionState.Connected)
+        {
+            CancelAutoReconnect(profile);
+            return;
+        }
+
+        if (session.State != RemoteSessionState.Disconnected || _autoReconnects.ContainsKey(profile))
+        {
+            return;
+        }
+
+        if (!AutoReconnectEnabled)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _autoReconnects[profile] = cts;
+        _ = AutoReconnectLoopAsync(profile, cts);
+    }
+
+    private async Task AutoReconnectLoopAsync(ConnectionProfile profile, CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        var deadline = DateTime.UtcNow + AutoReconnectBudget;
+        var attempt = 0;
+
+        _vm.Log(TunnelLogLevel.Info,
+            $"「{profile.DisplayTitle}」连接中断，开始自动重连（最多 {AutoReconnectBudget.TotalSeconds:F0} 秒）…");
+
+        try
+        {
+            // 先给远端一点时间，别一掉线就猛敲
+            await Task.Delay(800, token);
+
+            while (!token.IsCancellationRequested && DateTime.UtcNow < deadline)
+            {
+                if (!_sessionViews.TryGetValue(profile, out var view) || view.Session is null)
+                {
+                    return;
+                }
+
+                if (view.Session.State == RemoteSessionState.Connected)
+                {
+                    return;
+                }
+
+                attempt++;
+                _vm.Log(TunnelLogLevel.Info, $"自动重连第 {attempt} 次…");
+
+                try
+                {
+                    await ReconnectAsync(profile);
+                }
+                catch (Exception ex)
+                {
+                    _vm.Log(TunnelLogLevel.Warning, $"自动重连出错：{ex.Message}");
+                }
+
+                // 给这次重连留出落地时间，连上就收工
+                for (var i = 0; i < 8 && DateTime.UtcNow < deadline; i++)
+                {
+                    await Task.Delay(400, token);
+
+                    if (_sessionViews.TryGetValue(profile, out var v)
+                        && v.Session is { State: RemoteSessionState.Connected })
+                    {
+                        _vm.Log(TunnelLogLevel.Info, "自动重连成功。");
+                        return;
+                    }
+                }
+            }
+
+            if (!token.IsCancellationRequested)
+            {
+                _vm.Log(TunnelLogLevel.Warning,
+                    $"{AutoReconnectBudget.TotalSeconds:F0} 秒内未能重连，「{profile.DisplayTitle}」保持断开。");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户自己断开/重连了，安静退出
+        }
+        finally
+        {
+            if (_autoReconnects.TryGetValue(profile, out var current) && current == cts)
+            {
+                _autoReconnects.Remove(profile);
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private void CancelAutoReconnect(ConnectionProfile profile)
+    {
+        if (_autoReconnects.Remove(profile, out var cts))
+        {
+            cts.Cancel();
+        }
+    }
+
+    /// <summary>
+    /// 会话断开的时长决定要不要退回普通布局：
+    /// 断开超过 15 秒还停留在最大化/全屏，画面就是一块静止的残影，直接退回普通布局。
+    /// 期间重连上就取消计时。
+    /// </summary>
+    private void TrackSessionAvailability()
+    {
+        MaximizeLayoutButton.IsEnabled = HasConnectedSession;
+        FullscreenButton.IsEnabled = HasConnectedSession;
+
+        if (!_layoutMaximized && !_fullscreen)
+        {
+            StopDisconnectExitTimer();
+            return;
+        }
+
+        if (HasConnectedSession)
+        {
+            _sawConnectedSession = true;
+            StopDisconnectExitTimer();
+            return;
+        }
+
+        // 从头到尾没连上过：不是「断开」，不该被计时器赶出去
+        if (!_sawConnectedSession)
+        {
+            StopDisconnectExitTimer();
+            return;
+        }
+
+        if (_disconnectExitTimer is null)
+        {
+            _disconnectExitTimer = new DispatcherTimer { Interval = DisconnectExitDelay };
+            _disconnectExitTimer.Tick += (_, _) =>
+            {
+                StopDisconnectExitTimer();
+
+                if (HasConnectedSession)
+                {
+                    return;
+                }
+
+                // 逐级退出：全屏先回最大化，再回普通布局，和热键的行为保持一致
+                if (_fullscreen)
+                {
+                    ExitFullscreen();
+                }
+
+                if (_layoutMaximized)
+                {
+                    SetLayoutMaximized(false);
+                }
+            };
+        }
+
+        if (!_disconnectExitTimer.IsEnabled)
+        {
+            _disconnectExitTimer.Start();
+        }
+    }
+
+    private void StopDisconnectExitTimer() => _disconnectExitTimer?.Stop();
+
     private void OnToggleMaximizeLayoutClick(object sender, RoutedEventArgs e)
     {
+        if (!HasConnectedSession && !_layoutMaximized && !_fullscreen)
+        {
+            _vm.Log(TunnelLogLevel.Info, "还没有连上的会话，最大化/全屏用不上。");
+            return;
+        }
+
         if (_fullscreen)
         {
             ExitFullscreen();
@@ -317,10 +525,18 @@ public partial class MainWindow : Window
     {
         _layoutMaximized = on;
         ApplyChrome();
+        TrackSessionAvailability();
     }
 
     private void ToggleFullscreen()
     {
+        // 没有连上的会话时不进全屏：进去只会看到一块空白/残影，还没有退出的入口
+        if (!HasConnectedSession && !_fullscreen)
+        {
+            _vm.Log(TunnelLogLevel.Info, "还没有连上的会话，全屏用不上。");
+            return;
+        }
+
         if (_fullscreen)
         {
             ExitFullscreen();
@@ -358,6 +574,7 @@ public partial class MainWindow : Window
         Topmost = true;
 
         ApplyChrome();
+        TrackSessionAvailability();
     }
 
     private void ExitFullscreen()
@@ -375,6 +592,7 @@ public partial class MainWindow : Window
         WindowState = _savedWindowState;
 
         ApplyChrome();
+        TrackSessionAvailability();
     }
 
     /// <summary>按当前模式显示/隐藏侧栏、状态栏、标签栏。</summary>
@@ -658,6 +876,79 @@ public partial class MainWindow : Window
     // ================= 自检：真实鼠标拖动分隔条 =================
     // GridSplitter 没有可编程的拖动 API，只能靠 Win32 打真实鼠标事件来验证链路。
 
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    /// <summary>
+    /// 自检用：把活动会话里那几个原生窗口的真实屏幕矩形打出来。
+    /// 用来确认「RDP 画面溢出到侧栏/状态栏下面」到底是哪个 HWND 尺寸不对、父窗口挂到了谁身上。
+    /// </summary>
+    internal string DumpNativeRects()
+    {
+        var sb = new System.Text.StringBuilder();
+
+        string Describe(string tag, IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return $"{tag}=0x0";
+            }
+
+            var name = new System.Text.StringBuilder(64);
+            GetClassName(hwnd, name, name.Capacity);
+            var hasRect = GetWindowRect(hwnd, out var r);
+            var parent = GetParent(hwnd);
+
+            return hasRect
+                ? $"{tag}=({r.Left},{r.Top})-({r.Right},{r.Bottom}) {r.Right - r.Left}x{r.Bottom - r.Top}"
+                  + $" class={name} parent=0x{parent.ToInt64():X}"
+                : $"{tag}=rect-failed class={name} parent=0x{parent.ToInt64():X}";
+        }
+
+        GetWindowRect(_hwnd, out var wr);
+        sb.AppendLine($"APP=({wr.Left},{wr.Top})-({wr.Right},{wr.Bottom}) "
+                      + $"{wr.Right - wr.Left}x{wr.Bottom - wr.Top}");
+
+        var contentOrigin = ContentHost.PointToScreen(new Point(0, 0));
+        sb.AppendLine($"CONTENT_HOST_ELEMENT={contentOrigin.X:F0},{contentOrigin.Y:F0} "
+                      + $"{ContentHost.ActualWidth:F0}x{ContentHost.ActualHeight:F0}");
+
+        sb.AppendLine($"STATUSBAR_VIS={StatusBarHost.Visibility} h={StatusBarHost.ActualHeight:F0}");
+
+        if (_activeKey is ConnectionProfile profile && _sessionViews.TryGetValue(profile, out var view))
+        {
+            var viewOrigin = view.PointToScreen(new Point(0, 0));
+            sb.AppendLine($"VIEW_ELEMENT={viewOrigin.X:F0},{viewOrigin.Y:F0} "
+                          + $"{view.ActualWidth:F0}x{view.ActualHeight:F0}");
+
+            var (panel, ax) = view.NativeHandles;
+            sb.AppendLine(Describe("PANEL_HWND", panel));
+            sb.AppendLine(Describe("AX_HWND", ax));
+            sb.AppendLine($"HOST_STATE={view.HostState}");
+        }
+        else
+        {
+            sb.AppendLine("NO_ACTIVE_SESSION");
+        }
+
+        return sb.ToString();
+    }
+
     private const uint MouseLeftDown = 0x0002;
     private const uint MouseLeftUp = 0x0004;
 
@@ -806,6 +1097,60 @@ public partial class MainWindow : Window
 
     private sealed record TabHeader(Border Container, TextBlock Label, Ellipse Dot, Button Close);
 
+    private void BuildHomeTab()
+    {
+        _home = new HomeView();
+        _home.ConnectRequested += async (_, profile) => await ConnectFromHomeAsync(profile, maximize: false);
+        _home.ConnectMaximizedRequested += async (_, profile) => await ConnectFromHomeAsync(profile, maximize: true);
+        _home.DisconnectRequested += async (_, profile) => await CloseSessionAsync(profile);
+        _home.ReconnectRequested += async (_, profile) =>
+        {
+            _vm.SelectedProfile = profile;
+
+            if (_sessionViews.ContainsKey(profile))
+            {
+                await ReconnectAsync(profile);
+            }
+            else
+            {
+                await StartSessionAsync(profile);
+            }
+        };
+        _home.CreateRequested += (_, _) => OnNewClick(this, new RoutedEventArgs());
+
+        ContentHost.Children.Add(_home);
+
+        var header = CreateTabHeader("主页", closable: false,
+            onActivate: () => Activate(HomeTabKey),
+            onClose: null);
+
+        _tabHeaders[HomeTabKey] = header;
+        TabStrip.Children.Insert(0, header.Container);
+
+        // 启动就停在首页：先看得到「有哪些主机」，而不是一头扎进配置表单
+        Activate(HomeTabKey);
+    }
+
+    /// <summary>首页卡片的「连接 / 最大化连接」。</summary>
+    private async Task ConnectFromHomeAsync(ConnectionProfile profile, bool maximize)
+    {
+        _vm.SelectedProfile = profile;
+
+        if (_sessionViews.ContainsKey(profile))
+        {
+            Activate(profile);
+        }
+        else
+        {
+            await StartSessionAsync(profile);
+        }
+
+        if (maximize && _sessionViews.ContainsKey(profile))
+        {
+            SetLayoutMaximized(true);
+        }
+    }
+
     private void BuildConfigTab()
     {
         _editor = new ProfileEditor();
@@ -818,8 +1163,6 @@ public partial class MainWindow : Window
 
         _tabHeaders[ConfigTabKey] = header;
         TabStrip.Children.Add(header.Container);
-
-        Activate(ConfigTabKey);
     }
 
     private TabHeader CreateTabHeader(string title, bool closable, Action onActivate, Action? onClose)
@@ -898,6 +1241,7 @@ public partial class MainWindow : Window
         }
 
         _editor.Visibility = key == ConfigTabKey ? Visibility.Visible : Visibility.Collapsed;
+        _home.Visibility = key == HomeTabKey ? Visibility.Visible : Visibility.Collapsed;
 
         foreach (var (profile, view) in _sessionViews)
         {
@@ -990,6 +1334,17 @@ public partial class MainWindow : Window
         }
 
         await StartSessionAsync(profile);
+    }
+
+    /// <summary>侧栏右键「最大化连接」：连上之后直接进最大化布局，省得再点一次顶栏。</summary>
+    private async void OnSessionMenuConnectMaximized(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuTarget is not { } profile)
+        {
+            return;
+        }
+
+        await ConnectFromHomeAsync(profile, maximize: true);
     }
 
     private async void OnSessionMenuDisconnect(object sender, RoutedEventArgs e)
@@ -1241,6 +1596,8 @@ public partial class MainWindow : Window
         view.PresentationChanged += (_, _) =>
         {
             UpdateTabDot(profile);
+            TrackSessionAvailability();
+            WatchForAutoReconnect(profile, view);
 
             if (Equals(_activeKey, profile))
             {
@@ -1326,6 +1683,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        CancelAutoReconnect(profile);
+
         _sessionViews.Remove(profile);
         profile.PropertyChanged -= OnProfilePropertyChanged;
         profile.IsRunning = false;
@@ -1353,6 +1712,10 @@ public partial class MainWindow : Window
         }
 
         view.Detach();
+
+        // 关掉最后一个会话后，最大化/全屏就没有意义了：按可用性重新判定，
+        // 如果还停在这两种布局里，15 秒后会自动退回普通布局。
+        TrackSessionAvailability();
 
         _vm.Log(TunnelLogLevel.Info, $"会话「{profile.DisplayTitle}」已关闭。");
 
@@ -1680,6 +2043,50 @@ public partial class MainWindow : Window
 
     /// <summary>自检模式下不落盘，避免把测试连接写进用户配置。</summary>
     internal bool SuppressConfigSave { get; set; }
+
+    /// <summary>自检用：关掉自动重连，单独验证「断开 15 秒自动退出最大化/全屏」。</summary>
+    internal bool AutoReconnectEnabled { get; set; } = true;
+
+    /// <summary>自检用：最大化/全屏按钮当前是否可点（没连上会话时应为 false）。</summary>
+    internal bool ModeButtonsEnabled => MaximizeLayoutButton.IsEnabled && FullscreenButton.IsEnabled;
+
+    /// <summary>自检用：首页当前是否可见。</summary>
+    internal bool HomeVisible => _home.Visibility == Visibility.Visible;
+
+    /// <summary>自检用：当前激活的标签名（主页 / 配置 / 会话标题）。</summary>
+    internal string ActiveTabName => _activeKey switch
+    {
+        null => "none",
+        _ when Equals(_activeKey, HomeTabKey) => "主页",
+        _ when Equals(_activeKey, ConfigTabKey) => "配置",
+        ConnectionProfile p => p.DisplayTitle,
+        _ => _activeKey.ToString() ?? "?"
+    };
+
+    /// <summary>自检用：首页上摆了多少张主机卡片。</summary>
+    internal int HomeCardCount => _home.CardCount;
+
+    /// <summary>自检用：按显示名找配置。</summary>
+    internal ConnectionProfile? FindProfileByName(string name) =>
+        _vm.Profiles.FirstOrDefault(p => string.Equals(p.DisplayTitle, name, StringComparison.Ordinal)
+                                         || string.Equals(p.Name, name, StringComparison.Ordinal));
+
+    /// <summary>自检用：走首页那条「连接 / 最大化连接」路径。</summary>
+    internal Task ConnectFromHomeForTestAsync(ConnectionProfile profile, bool maximize) =>
+        ConnectFromHomeAsync(profile, maximize);
+
+    /// <summary>自检用：直接按固定像素改远端画布，观察控件 DesktopWidth 是否真的跟着变。</summary>
+    internal bool ForceDisplaySizeForTest(int width, int height) =>
+        _activeKey is ConnectionProfile p
+        && _sessionViews.TryGetValue(p, out var v)
+        && v.Session is { } s
+        && s.ForceDisplaySize(width, height);
+
+    /// <summary>自检用：活动会话是否已经连上。</summary>
+    internal bool ActiveSessionConnected =>
+        _activeKey is ConnectionProfile p
+        && _sessionViews.TryGetValue(p, out var v)
+        && v.Session is { State: RemoteSessionState.Connected };
 
     /// <summary>自检用：当前窗口矩形（DIP）。</summary>
     internal (double Left, double Top, double Width, double Height, bool Maximized) WindowGeometry =>

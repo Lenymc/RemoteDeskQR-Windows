@@ -46,6 +46,11 @@ public partial class SessionTabView : UserControl
         + $" wfh={FormsHost.ActualWidth:F0}x{FormsHost.ActualHeight:F0},"
         + $" wfhChildNull={FormsHost.Child is null}, viewVis={Visibility}";
 
+    /// <summary>诊断用：承载控件的 WinForms 面板句柄与 RDP 控件句柄，用来量它们的真实屏幕矩形。</summary>
+    internal (IntPtr Panel, IntPtr Ax) NativeHandles =>
+        (_panel is { IsHandleCreated: true } p ? p.Handle : IntPtr.Zero,
+         _session?.Host is { IsHandleCreated: true } h ? h.Handle : IntPtr.Zero);
+
     /// <summary>请求关闭标签页（工具条的「断开」或提示层的「关闭」）。</summary>
     public event EventHandler? CloseRequested;
 

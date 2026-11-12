@@ -102,6 +102,24 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证「首页九宫格 + 最大化连接」：
+        //   RemoteDeskQR.exe --ui-home <配置名> <报告路径>
+        var homeIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-home", StringComparison.OrdinalIgnoreCase));
+        if (homeIdx >= 0 && homeIdx + 2 < e.Args.Length)
+        {
+            _isSmokeTest = true;
+            var homeProfile = e.Args[homeIdx + 1];
+            var homeReport = e.Args[homeIdx + 2];
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiHomeAsync(homeProfile, homeReport);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证「窗口位置与尺寸记忆」：
         //   RemoteDeskQR.exe --ui-geom <报告路径>
         // 测试前后会备份并还原 ui.json / profiles.json，不污染真实配置。
@@ -285,6 +303,8 @@ public partial class App : Application
                 // 缩小窗口，验证远端分辨率是否跟着变（而不是把画面拉伸变形）
                 report.AppendLine("---- 缩放测试 ----");
                 report.AppendLine($"BEFORE={window.ActiveSessionState}");
+                report.AppendLine("RECTS_BEFORE:\n" + window.DumpNativeRects());
+
                 window.Width -= 220;
                 window.Height -= 160;
                 window.UpdateLayout();
@@ -295,11 +315,26 @@ public partial class App : Application
                 }
 
                 report.AppendLine($"AFTER={window.ActiveSessionState}");
+                report.AppendLine("RECTS_AFTER:\n" + window.DumpNativeRects());
 
                 var pngPath3 = Path.Combine(
                     Path.GetDirectoryName(pngPath) ?? ".",
                     Path.GetFileNameWithoutExtension(pngPath) + ".resized.png");
                 report.AppendLine($"SCREENSHOT_AFTER_RESIZE={CaptureScreen(window, pngPath3)}");
+
+                // 再缩到很窄，复现「画面溢出到侧栏/状态栏下面」的场景
+                window.Width = 860;
+                window.Height = 900;
+                window.UpdateLayout();
+                await Task.Delay(3000);
+
+                report.AppendLine($"NARROW={window.ActiveSessionState}");
+                report.AppendLine("RECTS_NARROW:\n" + window.DumpNativeRects());
+
+                var pngPath4 = Path.Combine(
+                    Path.GetDirectoryName(pngPath) ?? ".",
+                    Path.GetFileNameWithoutExtension(pngPath) + ".narrow.png");
+                report.AppendLine($"SCREENSHOT_NARROW={CaptureScreen(window, pngPath4)}");
             }
 
             if (cycle)
@@ -434,6 +469,7 @@ public partial class App : Application
                 Path.GetFileNameWithoutExtension(reportPath));
 
             report.AppendLine(window.ModeSnapshot("INIT"));
+            report.AppendLine($"BUTTONS_ENABLED_INIT={window.ModeButtonsEnabled}");
             var initOk = window.SidebarVisible && window.StatusBarVisible
                          && window.TabBarVisible && !window.BubbleVisible;
             var normalContentWidth = window.ContentWidth;
@@ -527,6 +563,14 @@ public partial class App : Application
             report.AppendLine(window.ModeSnapshot("HOTKEY_2"));
             hotkeyOk = hotkeyOk && window.TabBarVisible && !window.BubbleVisible;
 
+            // 退出最大化布局：原生窗口必须跟着缩回内容区，否则会盖住状态栏和侧栏底部
+            window.SetLayoutMaximizedForTest(false);
+            await Task.Delay(1600);
+            report.AppendLine("RECTS_AFTER_RESTORE:" + Environment.NewLine + window.DumpNativeRects());
+            report.AppendLine(window.ModeSnapshot("AFTER_RESTORE"));
+            report.AppendLine(
+                $"SHOT_RESTORED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".restored.png"))}");
+
             window.SetLayoutMaximizedForTest(false);
             await Task.Delay(600);
             report.AppendLine(window.ModeSnapshot("RESTORED"));
@@ -557,6 +601,146 @@ public partial class App : Application
             report.AppendLine($"RESULT=exception: {ex.Message}");
             TryWrite(reportPath, report.ToString());
             Shutdown(9);
+        }
+    }
+
+    /// <summary>
+    /// 验证首页「最大化连接」：按名字找到配置 → 走首页那条连接路径 → 等连上 →
+    /// 确认切进了最大化布局（侧栏/状态栏/标签栏全隐、气泡在）。
+    /// </summary>
+    private async Task RunUiHomeAsync(string profileName, string reportPath)
+    {
+        var report = new StringBuilder();
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false,
+            Topmost = true
+        };
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            report.AppendLine($"HOME_VISIBLE={window.HomeVisible}");
+            report.AppendLine($"HOME_TAB={window.ActiveTabName}");
+            report.AppendLine($"HOME_CARDS={window.HomeCardCount}");
+            report.AppendLine($"SHOT_HOME={CaptureScreen(window, Path.ChangeExtension(reportPath, ".home.png"))}");
+
+            var profile = window.FindProfileByName(profileName);
+            if (profile is null)
+            {
+                report.AppendLine($"PROFILE={profileName} NOT_FOUND");
+                report.AppendLine("RESULT=fail");
+                TryWrite(reportPath, report.ToString());
+                return;
+            }
+
+            report.AppendLine($"PROFILE={profile.DisplayTitle} {profile.TargetEndpoint}");
+
+            var task = window.ConnectFromHomeForTestAsync(profile, maximize: true);
+
+            for (var i = 0; i < 60; i++)
+            {
+                await Task.Delay(500);
+                if (window.ActiveSessionConnected)
+                {
+                    break;
+                }
+            }
+
+            await task;
+            await Task.Delay(1500);
+
+            report.AppendLine($"SESSION={window.ActiveSessionState}");
+            report.AppendLine(window.ModeSnapshot("AFTER_MAXIMIZE_CONNECT"));
+            report.AppendLine($"SHOT_CONNECTED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".connected.png"))}");
+
+            var ok = window.ActiveSessionConnected && !window.SidebarVisible
+                     && !window.StatusBarVisible && !window.TabBarVisible && window.BubbleVisible;
+
+            report.AppendLine($"CONNECTED={window.ActiveSessionConnected}");
+            report.AppendLine($"RESULT={(ok ? "ok" : "fail")}");
+
+            // 动态分辨率探针：改一次固定分辨率，看控件 DesktopWidth 是否真的跟着变
+            report.AppendLine($"RES_BEFORE={window.ActiveSessionState}");
+            var forced = window.ForceDisplaySizeForTest(1200, 700);
+            await Task.Delay(2500);
+            report.AppendLine($"RES_FORCED={forced}");
+            report.AppendLine($"RES_AFTER={window.ActiveSessionState}");
+            report.AppendLine(
+                $"SHOT_FORCED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".forced.png"))}");
+
+            // 退出最大化布局：原生画面窗口必须跟着缩回内容区，否则会盖住状态栏 / 侧栏底部
+            window.SetLayoutMaximizedForTest(false);
+            await Task.Delay(1800);
+            report.AppendLine("RECTS_AFTER_RESTORE:" + Environment.NewLine + window.DumpNativeRects());
+            report.AppendLine(window.ModeSnapshot("AFTER_RESTORE"));
+            report.AppendLine(
+                $"SHOT_RESTORED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".restored.png"))}");
+
+            // ---- 断开后自动重连（最多 15 秒）----
+            report.AppendLine("---- 自动重连 ----");
+            await window.DisconnectActiveForTestAsync();
+            await Task.Delay(1500);
+            report.AppendLine(window.ModeSnapshot("DISCONNECTED"));
+
+            for (var i = 0; i < 40; i++)
+            {
+                await Task.Delay(500);
+                if (window.ActiveSessionConnected)
+                {
+                    break;
+                }
+            }
+
+            report.AppendLine($"AUTO_RECONNECT_OK={window.ActiveSessionConnected}");
+            report.AppendLine($"AFTER_AUTO_RECONNECT={window.ActiveSessionState}");
+
+            // ---- 关掉自动重连，验证「断开超 15 秒自动退出最大化」----
+            report.AppendLine("---- 断开超时退出最大化 ----");
+            window.AutoReconnectEnabled = false;
+            window.SetLayoutMaximizedForTest(true);
+            await Task.Delay(900);
+            report.AppendLine(window.ModeSnapshot("MAX_BEFORE_DISCONNECT"));
+
+            await window.DisconnectActiveForTestAsync();
+            await Task.Delay(2500);
+            report.AppendLine(window.ModeSnapshot("DISCONNECTED_2S"));
+
+            for (var i = 0; i < 40; i++)
+            {
+                await Task.Delay(500);
+                if (window.SidebarVisible)
+                {
+                    break;
+                }
+            }
+
+            report.AppendLine(window.ModeSnapshot("DISCONNECTED_17S"));
+            report.AppendLine($"MODE_EXIT_ON_DISCONNECT={window.SidebarVisible && window.StatusBarVisible}");
+            report.AppendLine($"MODE_BUTTONS_ENABLED={window.ModeButtonsEnabled}");
+            report.AppendLine(
+                $"SHOT_AFTER_DISCONNECT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".disconnect.png"))}");
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
+            report.AppendLine(ex.StackTrace);
+            report.AppendLine("RESULT=fail");
+        }
+        finally
+        {
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown();
         }
     }
 
