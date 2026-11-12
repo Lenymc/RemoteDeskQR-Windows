@@ -172,7 +172,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
 
         try
         {
-            ConfigureAndConnect();
+            await ConfigureAndConnectAsync();
         }
         catch (Exception ex)
         {
@@ -180,7 +180,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
     }
 
-    private void ConfigureAndConnect()
+    private async Task ConfigureAndConnectAsync()
     {
         if (_connectIssued)
         {
@@ -188,7 +188,25 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
 
         var ocx = Host.Ocx ?? throw new InvalidOperationException("远程桌面控件尚未创建完成。");
-        Configure(Profile, _tunnel ?? throw new InvalidOperationException("隧道未就绪。"));
+        var tunnel = _tunnel ?? throw new InvalidOperationException("隧道未就绪。");
+
+        // 探测目标支持哪种安全层。必须放到线程池上跑：隧道自己的日志上报要回 UI 线程，
+        // 一旦 UI 线程被同步阻塞，隧道连通道都建不起来，探测必然超时（实测卡 3.5 秒）。
+        bool? serverSupportsTls = null;
+        var probeDetail = string.Empty;
+        if (Profile.Options.EnableNla)
+        {
+            var bindAddress = tunnel.BindAddress;
+            var localPort = tunnel.LocalPort;
+            (serverSupportsTls, probeDetail) = await Task.Run(() =>
+            {
+                var result = RdpSecurityNegotiation.ServerSupportsTls(
+                    bindAddress, localPort, 5000, out var detail);
+                return (result, detail);
+            }).ConfigureAwait(true);
+        }
+
+        Configure(Profile, tunnel, serverSupportsTls, probeDetail);
 
         if (SimulateNoDial)
         {
@@ -369,7 +387,8 @@ public sealed class EmbeddedSession : IAsyncDisposable
     }
 
     /// <summary>把界面上的选项逐条映射到控件属性。</summary>
-    private void Configure(ConnectionProfile profile, TunnelServer tunnel)
+    private void Configure(ConnectionProfile profile, TunnelServer tunnel,
+        bool? serverSupportsTls, string tlsProbeDetail)
     {
         if (Host.Ocx is not { } ocx)
         {
@@ -452,7 +471,33 @@ public sealed class EmbeddedSession : IAsyncDisposable
 
         // 安全
         Set("忽略证书", "AdvancedSettings2.AuthenticationLevel", o.IgnoreServerCertificate ? 0 : 2);
-        Set("NLA", "AdvancedSettings2.EnableCredSspSupport", o.EnableNla);
+
+        // NLA 要按服务器实际能力决定：开着 NLA 去连一台不支持 TLS 的服务器时，
+        // 控件会静默降级，并且不再把明文密码发出去——远端就停在登录界面等输密码。
+        // 这里先探一次（走同一条本地隧道，代理场景一样有效）。
+        var effectiveNla = o.EnableNla;
+        if (o.EnableNla)
+        {
+            if (serverSupportsTls == false)
+            {
+                effectiveNla = false;
+                _log(TunnelLogLevel.Warning,
+                    "目标只支持传统 RDP 安全层（不接受 TLS/CredSSP），已自动关闭 NLA；"
+                    + "否则控件不会把密码发给远端，登录界面仍会要求输入密码。"
+                    + $"（探测结果：{tlsProbeDetail}）");
+            }
+            else if (serverSupportsTls is null)
+            {
+                _log(TunnelLogLevel.Info,
+                    $"未能探测目标的安全层能力（{tlsProbeDetail}），沿用配置中的 NLA 设置。");
+            }
+            else
+            {
+                _log(TunnelLogLevel.Info, $"目标支持 TLS/CredSSP（{tlsProbeDetail}），按配置启用 NLA。");
+            }
+        }
+
+        Set("NLA", "AdvancedSettings2.EnableCredSspSupport", effectiveNla);
         Set("自动重连", "AdvancedSettings2.EnableAutoReconnect", o.AutoReconnect);
 
         // 关掉「网站正在尝试启动远程连接」这个重定向确认框。
@@ -593,6 +638,17 @@ public sealed class EmbeddedSession : IAsyncDisposable
             return;
         }
 
+        // 首选强类型接口：ClearTextPassword 是 non-scriptable 成员，后期绑定够不到它。
+        if (RdpNonScriptableSettings.TrySetClearTextPassword(ocx, profile.Password))
+        {
+            _log(TunnelLogLevel.Info,
+                "已通过 IMsTscNonScriptable 把密码交给控件，连接时将自动登录。");
+            return;
+        }
+
+        // 回退：老版本控件把 ClearTextPassword 摊在 AdvancedSettings 上。
+        // 注意这条路在本机实测「不报错但不生效」，所以降级为 Warning，
+        // 免得再出现「日志说交了密码、远端仍停在登录界面」的假象。
         var ok = ComDyn.TrySetFirst(ocx, profile.Password,
             "AdvancedSettings9.ClearTextPassword",
             "AdvancedSettings8.ClearTextPassword",
@@ -602,7 +658,9 @@ public sealed class EmbeddedSession : IAsyncDisposable
 
         if (ok)
         {
-            _log(TunnelLogLevel.Info, "已把密码交给远程桌面控件，连接时将自动登录。");
+            _log(TunnelLogLevel.Warning,
+                "强类型接口不可用，已改用 AdvancedSettings.ClearTextPassword 后期绑定；"
+                + "该路径在部分控件版本上不生效，若远端仍要求输密码请改用「记住密码到凭据管理器」。");
         }
         else
         {

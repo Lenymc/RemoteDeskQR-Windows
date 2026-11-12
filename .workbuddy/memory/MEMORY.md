@@ -32,6 +32,11 @@ v<大版本>.<月>.<日><同日序号>
    自动点 IDOK。`GetCurrentThreadId` 的 DllImport 必须是 `kernel32.dll`，写成 user32 会直接连接失败。
 3. 本机 `mstscax.dll` 只暴露到 `IMsRdpClient2` 时代 API：`ShowRedirectionWarningDialog` /
    `TrustedZoneSite` / `IMsRdpExtendedSettings` 全部不可用，别指望靠属性压掉弹窗。
+4. **「存了密码仍要输密码」** = NLA 与目标安全层不匹配。服务器只支持传统 RDP 安全层时，
+   开着 `EnableCredSspSupport` 会让控件静默降级且**不发密码**。已在 `ConfigureAndConnectAsync`
+   里用 X.224 协商探测自动关 NLA；密码必须走 `IMsTscNonScriptable`（`AdvancedSettingsN.ClearTextPassword`
+   后期绑定不报错但无效）。改探测代码时注意：X.224 class 字节填 `0x00`（`0x01` 会被 RST），
+   协商 value 按小端解析。
 
 ## 用户偏好
 

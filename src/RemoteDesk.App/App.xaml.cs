@@ -320,11 +320,13 @@ public partial class App : Application
             var menuCheck = e.Args.Any(a =>
                 a.Equals("--ui-menu-disconnect", StringComparison.OrdinalIgnoreCase));
             var fullscreen = e.Args.Any(a => a.Equals("--ui-fs", StringComparison.OrdinalIgnoreCase));
+            // 诊断用：强制关闭 NLA，验证「目标拒绝 SSL 时凭据是否丢失」。
+            var noNla = e.Args.Any(a => a.Equals("--ui-no-nla", StringComparison.OrdinalIgnoreCase));
 
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
                 _ = RunUiConnectAsync(host, port, user, password, report, cycle, resize,
-                    menuCheck, fullscreen);
+                    menuCheck, fullscreen, noNla);
             }));
 
             return;
@@ -338,7 +340,7 @@ public partial class App : Application
     /// <summary>真实拉起一条内嵌会话，截屏确认画面确实渲染在标签页里。</summary>
     private async Task RunUiConnectAsync(string host, int port, string user, string password,
         string reportPath, bool cycle = false, bool resize = false, bool menuCheck = false,
-        bool fullscreen = false)
+        bool fullscreen = false, bool noNla = false)
     {
         var buffer = new StringWriter();
         var listener = new TextWriterTraceListener(buffer);
@@ -382,8 +384,13 @@ public partial class App : Application
                 }
             };
 
-            report.AppendLine($"CONNECT_STATE={await window.TestConnectAsync(profile)}");
+            if (noNla)
+            {
+                profile.Options.EnableNla = false;
+                report.AppendLine("NOTE=已按 --ui-no-nla 关闭 NLA");
+            }
 
+            report.AppendLine($"CONNECT_STATE={await window.TestConnectAsync(profile)}");
             // 给 RDP 协商留时间（登录界面通常在 3~10 秒内出现）
             for (var i = 0; i < 24; i++)
             {
