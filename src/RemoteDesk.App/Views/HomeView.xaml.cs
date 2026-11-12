@@ -79,7 +79,7 @@ public partial class HomeView : UserControl
 
     // ================= 单击 =================
 
-    /// <summary>单击卡片：直接以「最大化连接」的方式连上（省得连上后再点一次顶栏）。</summary>
+    /// <summary>单击卡片：以常规模式连上（想直接铺满就走右键的「最大化连接」）。</summary>
     private void OnCardsMouseUp(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || FindProfile(e.OriginalSource) is not { } profile)
@@ -87,9 +87,15 @@ public partial class HomeView : UserControl
             return;
         }
 
-        ConnectMaximizedRequested?.Invoke(this, profile);
+        ConnectCard(profile);
         e.Handled = true;
     }
+
+    /// <summary>卡片单击的统一入口：只发「常规连接」事件，模式由主窗口决定。</summary>
+    private void ConnectCard(ConnectionProfile profile) => ConnectRequested?.Invoke(this, profile);
+
+    /// <summary>自检用：等价于单击一张卡片（走的是 OnCardsMouseUp 里同一段逻辑）。</summary>
+    internal void ClickCardForTest(ConnectionProfile profile) => ConnectCard(profile);
 
     /// <summary>
     /// 右键要先把该卡片设成「选中的主机」，否则主窗口的断开/重连会作用在别的配置上。

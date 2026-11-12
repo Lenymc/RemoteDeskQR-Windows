@@ -281,11 +281,15 @@ public partial class FullscreenBubble : Window
         ApplyLatencyText(ms);
     }
 
-    /// <summary>面板上那行小字：单次探测值，和圆点的 30 秒平均值分开维护。</summary>
+    /// <summary>
+    /// 面板上那行小字：与圆点同口径（最近 3 次建链耗时取平均）。
+    /// 写的是「建链」不是「延时」——它量的是「本机 → 代理 → 目标 3389 建立连接的耗时」，
+    /// 天然比 RDP 画面的实际往返大得多，写成「延时」会误导。
+    /// </summary>
     private void ApplyLatencyText(int? ms)
     {
         _latencyMs = ms;
-        PanelLatency.Text = ms is { } p ? $"延时 {p} ms" : "延时 —";
+        PanelLatency.Text = ms is { } p ? $"建链 {p} ms" : "建链 —";
     }
 
     /// <summary>圆点颜色 + 面板小字一起设（圆点用 10 秒一次、三次平均后的值）。</summary>
@@ -293,20 +297,18 @@ public partial class FullscreenBubble : Window
     {
         ApplyLatencyText(ms);
         ApplyLatencyDot(ms);
-    }
-
-    /// <summary>只改圆点颜色：主窗口按「10s 一测、取 3 次平均、每 30s 刷一次」驱动它。</summary>
+    }    /// <summary>只改圆点颜色：主窗口按「10s 一测、取 3 次平均、每 30s 刷一次」驱动它。</summary>
     public void ApplyLatencyDot(int? ms) => QualityDot.Fill = new SolidColorBrush(LatencyColor(ms));
 
     /// <summary>
-    /// 圆点颜色就是延迟分级：&lt;150ms 浅绿、150~300ms 橙、300ms 以上红；
+    /// 圆点颜色就是延迟分级：&lt;1000ms 浅绿、1000~2000ms 橙、2000ms 以上红；
     /// 测不到（未连接 / 探测失败）保持中性灰，不要用红色吓人。
     /// </summary>
     private static Color LatencyColor(int? ms) => ms switch
     {
         null => Color.FromRgb(0xC6, 0xCE, 0xDA),
-        < 150 => Color.FromRgb(0x4A, 0xDE, 0x80),
-        <= 300 => Color.FromRgb(0xFB, 0x92, 0x3C),
+        < 1000 => Color.FromRgb(0x4A, 0xDE, 0x80),
+        <= 2000 => Color.FromRgb(0xFB, 0x92, 0x3C),
         _ => Color.FromRgb(0xEF, 0x44, 0x44)
     };
 
@@ -501,12 +503,16 @@ public partial class FullscreenBubble : Window
         PanelHost.Placement = _onRight ? PlacementMode.Left : PlacementMode.Right;
         PanelHost.HorizontalOffset = _onRight ? -6 : 6;
         PanelHost.VerticalOffset = 0;
-        PanelLatency.Text = _latencyMs is { } ms ? $"延时 {ms} ms" : "延时 —";
+        PanelLatency.Text = _latencyMs is { } ms ? $"建链 {ms} ms" : "建链 —";
         _panelClosedAt = 0;
         PanelHost.IsOpen = true;
 
-        // 面板里那行延迟按需测一次就够，不再挂 10 秒定时器
-        _ = RefreshLatencyAsync();
+        // 已经有值（30 秒一轮的平均）就直接用，保证面板上的数字和圆点颜色同源；
+        // 只有还没测过（刚连上就打开面板）才临时测一次
+        if (_latencyMs is null)
+        {
+            _ = RefreshLatencyAsync();
+        }
     }
 
     public void ClosePanel() => PanelHost.IsOpen = false;

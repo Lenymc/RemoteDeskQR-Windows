@@ -701,7 +701,7 @@ public partial class MainWindow : Window
             // 掉线的那颗先把圆点转灰，别一直挂着上一个绿色
             if (!connected)
             {
-                bubble.ApplyLatencyDot(null);
+                bubble.ApplyLatency(null);
             }
 
             bubble.ShowBubble();
@@ -993,18 +993,26 @@ public partial class MainWindow : Window
         WindowState = WindowState.Minimized;
     }
 
-    /// <summary>沿这台主机自己的路径测一次连接延迟（走同一个代理，不含 RDP 协商）。</summary>
+    /// <summary>沿这台主机自己的路径测一次建链耗时（走同一个代理，不含 RDP 协商）。</summary>
     private async Task<int?> ProbeLatencyAsync(ConnectionProfile profile)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var probe = await ConnectivityTester.TestAsync(
             profile.Proxy, profile.Host, profile.Port, cts.Token);
 
-        return probe.Success ? (int)Math.Round(probe.Elapsed.TotalMilliseconds) : null;
+        if (!probe.Success)
+        {
+            return null;
+        }
+
+        // 用「一次完整建链」的那一段，而不是总耗时：总耗时里还有阶段一那次单探代理端口的连接，
+        // 同一段网络被算了两遍，数字会虚高（远程代理上能差出好几百毫秒）。
+        return probe.ConnectMilliseconds
+               ?? (int)Math.Round(probe.Elapsed.TotalMilliseconds);
     }
 
     // ================= 气泡圆点的延迟指示灯 =================
-    // 圆点颜色 = 延迟分级（<150ms 浅绿 / 150~300ms 橙 / 300ms+ 红）。
+    // 圆点颜色 = 建链耗时分级（<1000ms 浅绿 / 1000~2000ms 橙 / 2000ms+ 红）。
     // 采样节奏：每 10 秒测一次，攒 3 次取平均，也就是每 30 秒才核对一次颜色——
     // 单次抖动不会让圆点乱闪，出现的颜色代表最近半分钟的真实水平。
     // 每颗气泡各测各的主机，样本也按主机分开攒。
@@ -1074,7 +1082,7 @@ public partial class MainWindow : Window
         {
             // 还在连接中 / 已掉线：不给颜色，保持中性灰
             _latencySamples.Remove(profile);
-            bubble.ApplyLatencyDot(null);
+            bubble.ApplyLatency(null);
             return;
         }
 
@@ -1085,7 +1093,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        bubble.ApplyLatencyDot(average);
+        bubble.ApplyLatency(average);
     }
 
     /// <summary>
@@ -1476,7 +1484,7 @@ public partial class MainWindow : Window
 
         var parts = new List<string>();
 
-        foreach (var ms in new int?[] { 100, 149, 150, 300, 301, 800, null })
+        foreach (var ms in new int?[] { 100, 999, 1000, 2000, 2001, 3500, null })
         {
             bubble.ApplyLatency(ms);
             parts.Add($"{(ms?.ToString() ?? "null")}={bubble.DotColorHex}");
@@ -2936,6 +2944,9 @@ public partial class MainWindow : Window
     /// <summary>自检用：走首页那条「连接 / 最大化连接」路径。</summary>
     internal Task ConnectFromHomeForTestAsync(ConnectionProfile profile, bool maximize) =>
         ConnectFromHomeAsync(profile, maximize);
+
+    /// <summary>自检用：等价于在首页单击这张主机卡片（新行为＝常规模式连接，不自动最大化）。</summary>
+    internal void ClickHomeCardForTest(ConnectionProfile profile) => _home.ClickCardForTest(profile);
 
     /// <summary>自检用：直接按固定像素改远端画布，观察控件 DesktopWidth 是否真的跟着变。</summary>
     internal bool ForceDisplaySizeForTest(int width, int height) =>

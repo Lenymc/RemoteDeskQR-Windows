@@ -8,7 +8,13 @@ namespace RemoteDesk.Core.Rdp;
 public static class ConnectivityTester
 {
     /// <param name="Steps">分阶段明细。出问题时能一眼看出断在「本机→代理」还是「代理→目标」。</param>
-    public sealed record Result(bool Success, string Message, TimeSpan Elapsed, IReadOnlyList<string> Steps)
+    /// <param name="ConnectMilliseconds">
+    /// 一次完整建链的耗时（连代理 → 代理认证/CONNECT → 到达目标），失败时为 null。
+    /// 气泡上的「建链 xx ms」用它，而不是 <see cref="Elapsed"/>——后者还包含阶段一那次
+    /// 单独探代理端口的连接，会把同一段网络耗时算两遍，数字偏大。
+    /// </param>
+    public sealed record Result(bool Success, string Message, TimeSpan Elapsed,
+        IReadOnlyList<string> Steps, int? ConnectMilliseconds = null)
     {
         public string ElapsedText => $"{Elapsed.TotalMilliseconds:F0} ms";
     }
@@ -65,7 +71,7 @@ public static class ConnectivityTester
             sw.Stop();
             return new Result(true,
                 $"成功：{via} → {host}:{port} 通道可用\n" + string.Join('\n', steps),
-                sw.Elapsed, steps);
+                sw.Elapsed, steps, (int)Math.Round(handshakeSw.Elapsed.TotalMilliseconds));
         }
         catch (ProxyException ex)
         {

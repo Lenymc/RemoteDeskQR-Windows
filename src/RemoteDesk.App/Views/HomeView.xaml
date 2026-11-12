@@ -64,7 +64,7 @@
                     <DataTemplate>
                         <Border Style="{StaticResource HostCard}" Tag="{Binding}"
                                 Background="{Binding CardColorHex}"
-                                ToolTip="单击直接以最大化连接；右键有更多操作">
+                                ToolTip="单击以常规窗口连接；右键可「最大化连接」等更多操作">
                             <Border.ContextMenu>
                                 <ContextMenu Style="{StaticResource CardMenu}">
                                     <MenuItem Header="连接" Click="OnMenuConnect" />

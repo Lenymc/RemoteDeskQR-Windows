@@ -104,7 +104,7 @@ public partial class App : Application
             return;
         }
 
-        // 隐藏诊断开关，用于验证「首页九宫格 + 最大化连接」：
+        // 隐藏诊断开关，用于验证「首页九宫格 + 单击卡片走常规模式连接」：
         //   RemoteDeskQR.exe --ui-home <配置名> <报告路径>
         var homeIdx = Array.FindIndex(e.Args, a =>
             a.Equals("--ui-home", StringComparison.OrdinalIgnoreCase));
@@ -672,8 +672,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 验证首页「最大化连接」：按名字找到配置 → 走首页那条连接路径 → 等连上 →
-    /// 确认切进了最大化布局（侧栏/状态栏/标签栏全隐、气泡在）。
+    /// 验证首页九宫格：按名字找到配置 → 走「单击卡片」这条真实路径 → 等连上 →
+    /// 确认是常规模式（侧栏/状态栏/标签栏都在、窗口是普通窗口，不再自动最大化）。
     /// </summary>
     private async Task RunUiHomeAsync(string profileName, string reportPath)
     {
@@ -712,7 +712,8 @@ public partial class App : Application
 
             report.AppendLine($"PROFILE={profile.DisplayTitle} {profile.TargetEndpoint}");
 
-            var task = window.ConnectFromHomeForTestAsync(profile, maximize: true);
+            // 首页单击卡片：现在的行为是「常规模式连接」，不再自动进最大化
+            window.ClickHomeCardForTest(profile);
 
             for (var i = 0; i < 60; i++)
             {
@@ -723,16 +724,19 @@ public partial class App : Application
                 }
             }
 
-            await task;
-            await Task.Delay(1500);
+            await Task.Delay(1800);
 
             report.AppendLine($"SESSION={window.ActiveSessionState}");
-            report.AppendLine(window.ModeSnapshot("AFTER_MAXIMIZE_CONNECT"));
+            report.AppendLine(window.ModeSnapshot("AFTER_CARD_CLICK"));
             report.AppendLine($"SHOT_CONNECTED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".connected.png"))}");
 
-            var ok = window.ActiveSessionConnected && !window.SidebarVisible
-                     && !window.StatusBarVisible && !window.TabBarVisible && window.BubbleVisible;
+            var ok = window.ActiveSessionConnected && window.SidebarVisible
+                     && window.StatusBarVisible && window.TabBarVisible
+                     && window.WindowStyle == WindowStyle.SingleBorderWindow
+                     && window.WindowState == WindowState.Normal
+                     && window.BubbleVisible;
 
+            report.AppendLine($"CARD_CLICK_NORMAL_MODE={ok}");
             report.AppendLine($"CONNECTED={window.ActiveSessionConnected}");
             report.AppendLine($"RESULT={(ok ? "ok" : "fail")}");
 
