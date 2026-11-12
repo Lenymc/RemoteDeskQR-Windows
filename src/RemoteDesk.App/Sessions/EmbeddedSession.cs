@@ -194,9 +194,15 @@ public sealed class EmbeddedSession : IAsyncDisposable
         {
             _log(TunnelLogLevel.Warning, "自检：跳过 Connect()，模拟控件拨号后毫无反应。");
         }
-        else if (!ComDyn.TryInvoke(ocx, "Connect"))
+        else
         {
-            throw new InvalidOperationException("调用远程桌面控件的 Connect() 失败。");
+            // Connect() 会先弹「网站正在尝试启动远程连接」确认框并阻塞，直到有人点「连接」。
+            // 这里挂进程内钩子自动确认，等价于替用户点了那一下。
+            using var guard = ConnectionWarningDialogGuard.Install();
+            if (!ComDyn.TryInvoke(ocx, "Connect"))
+            {
+                throw new InvalidOperationException("调用远程桌面控件的 Connect() 失败。");
+            }
         }
 
         _connectIssued = true;
@@ -448,6 +454,30 @@ public sealed class EmbeddedSession : IAsyncDisposable
         Set("忽略证书", "AdvancedSettings2.AuthenticationLevel", o.IgnoreServerCertificate ? 0 : 2);
         Set("NLA", "AdvancedSettings2.EnableCredSspSupport", o.EnableNla);
         Set("自动重连", "AdvancedSettings2.EnableAutoReconnect", o.AutoReconnect);
+
+        // 关掉「网站正在尝试启动远程连接」这个重定向确认框。
+        // 控件默认每次 Connect() 都弹一次，要人工点「连接」并勾选剪贴板等资源，
+        // 而本程序是把自己的机器连自己的机器，这个确认纯属噪音。
+        // 两个属性分管不同判定：ShowRedirectionWarningDialog 是总开关，
+        // TrustedZoneSite 让控件认为发起方处于受信任区域（老版本只认这个）。
+        // 不同控件版本支持情况不同，两个都写，有一个成功就能压住。
+        var warningOff = ComDyn.TrySet(ocx, "ShowRedirectionWarningDialog", false);
+        var trusted = ComDyn.TrySet(ocx, "TrustedZoneSite", true);
+
+        if (warningOff || trusted)
+        {
+            _log(TunnelLogLevel.Info,
+                "已关闭连接前的重定向安全确认框"
+                + $"（ShowRedirectionWarningDialog={(warningOff ? "已设置" : "不支持")}，"
+                + $"TrustedZoneSite={(trusted ? "已设置" : "不支持")}）");
+        }
+        else
+        {
+            // 压不住时给出可操作结论，避免用户以为程序坏了。
+            _log(TunnelLogLevel.Warning,
+                "当前控件不支持关闭重定向确认框的属性，已改为进程内自动确认"
+                + "（等价于替你点「连接」）；若仍看到该提示框一闪而过，属正常。");
+        }
 
         // 重定向
         Set("剪贴板", "AdvancedSettings2.RedirectClipboard", o.RedirectClipboard);

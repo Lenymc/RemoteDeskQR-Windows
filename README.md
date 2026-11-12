@@ -213,7 +213,7 @@ Windows 整个 `127.0.0.0/8` 都是回环地址，所以每条连接都能有自
 | 测试连通性报 403 | 代理策略禁止 CONNECT 该端口 | 代理侧放行 3389 |
 | 测试连通性报 502 / 504 | 代理连不到目标 | 目标地址/端口错，或目标在代理侧不可达 |
 | SOCKS5 报「主机不可达」 | 代理解析不到域名 | 勾选/取消「由代理解析域名」换一种解析方式试试 |
-| 白屏，且日志里 `tunnelConns` 恒为 0（控件压根没向隧道发起过 TCP） | 进程缺少 comctl32 v6 的 SxS 激活上下文：自定义 `app.manifest` 覆盖了 SDK 默认清单，却没声明 `Microsoft.Windows.Common-Controls` 依赖。承载 `mstscax.dll` 的 ActiveX 控件在这种情况下能创建、能挂上窗口句柄、能读写 `Server` / `RDPPort`（回读一致），但 `Connect()` 静默不拨号 | v1.12.1 已修复（`app.manifest` 补上 v6 依赖声明）。自行维护分支请确认清单里有 `<dependency>` → `Microsoft.Windows.Common-Controls` v6。判定方法：`%APPDATA%\RemoteDesk\logs` 当天日志反复出现 `tunnelConns=0, bytesTo=0` |
+| 白屏，且日志里 `tunnelConns` 恒为 0（控件压根没向隧道发起过 TCP） | 进程缺少 comctl32 v6 的 SxS 激活上下文：自定义 `app.manifest` 覆盖了 SDK 默认清单，却没声明 `Microsoft.Windows.Common-Controls` 依赖。承载 `mstscax.dll` 的 ActiveX 控件在这种情况下能创建、能挂上窗口句柄、能读写 `Server` / `RDPPort`（回读一致），但 `Connect()` 静默不拨号 | v1.11.12a 已修复（`app.manifest` 补上 v6 依赖声明）。自行维护分支请确认清单里有 `<dependency>` → `Microsoft.Windows.Common-Controls` v6。判定方法：`%APPDATA%\RemoteDesk\logs` 当天日志反复出现 `tunnelConns=0, bytesTo=0` |
 | 不报错但一直白屏、状态栏停在「正在连接…」 | 控件拨号后没连上本地隧道：`RDPPort` 属性在该系统的控件上写不进去（于是拨到默认 3389）、选中了过旧控件，或 RDP 握手卡在代理链路 | 新版会对 Server / 端口做写入与回读校验，并在 30 秒后给出明确诊断（区分「隧道 0 连接」「连上了但没发数据」「发了数据但无响应」）；点「用系统远程桌面打开」即可正常连接，再把配置目录 `logs` 里的当天日志发回进一步定位 |
 | 标签页一直停在「正在连接…」且 30 秒后变「连接失败」 | 控件没拿到窗口句柄，或代理链路卡住 | 看状态栏的隧道入口是否分配成功；失败文字的悬停提示里有完整探测报告，见限制第 4 条 |
 | 「连接失败：ClassFactory 无法供应请求的类 (0x80040111)」 | 注册表里有 v12 CLSID，但本机 `mstscax.dll` 的类工厂不支持该版本（系统升级残留 / 精简镜像 / 第三方 RDP 客户端覆盖注册） | 新版本会自动跳过该 CLSID、回退到可用版本；若仍失败，点「用系统远程桌面打开」，或管理员命令行执行 `regsvr32 %WINDIR%\System32\mstscax.dll` 后重试。用 `--rdp-probe` 导出诊断报告可看到每个 CLSID 的 HRESULT 与 DLL 位数 |
