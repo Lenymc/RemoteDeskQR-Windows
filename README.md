@@ -9,6 +9,8 @@
 
 ![配置界面](docs/screenshot-main.png)
 
+> 源码仓库（内网 Gitea，私有）：<http://192.168.43.32:3000/qiao/qr-remote-desktop>
+
 ---
 
 ## 一、为什么是这个架构
