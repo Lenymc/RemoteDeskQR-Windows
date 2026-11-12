@@ -80,14 +80,14 @@ public partial class MainWindow : Window
             ScheduleGeometrySave();
         };
 
-        // 最小化时气泡跟窗口一起收起来；从任务栏还原后如果还在最大化/全屏，要重新贴回去
+        // 最小化时气泡跟窗口一起收起来；从任务栏还原后要按当前模式重新贴回去
         StateChanged += (_, _) =>
         {
             if (WindowState == WindowState.Minimized)
             {
                 _bubble?.HideBubble();
             }
-            else if (_layoutMaximized || _fullscreen)
+            else
             {
                 UpdateFloatingBubble();
             }
@@ -459,6 +459,9 @@ public partial class MainWindow : Window
         MaximizeLayoutButton.IsEnabled = HasConnectedSession;
         FullscreenButton.IsEnabled = HasConnectedSession;
 
+        // 会话连上/断开会影响气泡上「全屏」按钮能不能点
+        UpdateFloatingBubble();
+
         if (!_layoutMaximized && !_fullscreen)
         {
             StopDisconnectExitTimer();
@@ -637,27 +640,22 @@ public partial class MainWindow : Window
         FullscreenButton.Content = _fullscreen ? "退出全屏" : "全屏";
     }
 
-    // ================= 最大化 / 全屏共用的悬浮气泡 =================
-    // 两种模式下侧栏、状态栏、标签栏都会藏起来，界面上唯一还能点的就是贴在内容区
-    // 右缘的那颗半透明气泡：每 10 秒显示一次连接延迟，单击弹出显示设置，
-    // 可以改分辨率、颜色深度，也能直接退出当前显示模式。
+    // ================= 常态 / 最大化 / 全屏共用的悬浮气泡 =================
+    // 三种状态都贴着内容区右缘显示：常态是一颗完整的圆，最大化/全屏变成贴边的半圆。
+    // 单击弹出显示设置，可以改分辨率、颜色深度，也能一键全屏 / 恢复常态 / 最小化。
+    // 只有「当前标签就是一个会话」时才露出来：首页、配置页没有远端画面，
+    // 气泡上的分辨率、颜色深度没有作用对象。
 
     private void UpdateFloatingBubble()
     {
-        if (!_layoutMaximized && !_fullscreen)
+        var modeActive = _layoutMaximized || _fullscreen;
+
+        var wanted = modeActive
+                     || (_activeKey is ConnectionProfile && WindowState != WindowState.Minimized);
+
+        if (!wanted)
         {
-            if (_bubble is { } closing)
-            {
-                closing.HideBubble();
-                _uiState.BubbleOnLeft = !closing.OnRight;
-                _uiState.BubbleTopRatio = closing.TopRatio;
-
-                if (!SuppressConfigSave)
-                {
-                    _uiState.Save();
-                }
-            }
-
+            HideBubble(save: true);
             return;
         }
 
@@ -665,7 +663,8 @@ public partial class MainWindow : Window
         {
             _bubble = new FullscreenBubble { Owner = this };
             _bubble.LatencyProbe = ProbeLatencyAsync;
-            _bubble.ExitModeRequested += (_, _) => ExitCurrentDisplayMode();
+            _bubble.RestoreRequested += (_, _) => RestoreToNormal();
+            _bubble.FullscreenRequested += (_, _) => EnterFullscreen();
             _bubble.MinimizeRequested += (_, _) => MinimizeMainWindow();
             _bubble.ResolutionChosen += async (_, size) => await ApplyResolutionAsync(size);
             _bubble.ColorDepthChosen += async (_, depth) => await ApplyColorDepthAsync(depth);
@@ -681,13 +680,32 @@ public partial class MainWindow : Window
             _bubble.SetOpacity(_uiState.BubbleOpacity);
         }
 
-        _bubble.SetMode(_fullscreen);
+        _bubble.SetTopmost(modeActive);
+        _bubble.SetMode(_fullscreen, _layoutMaximized, HasConnectedSession);
         SyncBubbleOptions();
-        _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio);
+        _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio, docked: modeActive);
         _bubble.ShowBubble();
 
-        // 全屏/最大化刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
+        // 模式刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RepositionBubble));
+    }
+
+    /// <summary>收起气泡，顺手把它拖出来的位置记进 ui.json。</summary>
+    private void HideBubble(bool save)
+    {
+        if (_bubble is not { IsVisible: true } closing)
+        {
+            return;
+        }
+
+        closing.HideBubble();
+        _uiState.BubbleOnLeft = !closing.OnRight;
+        _uiState.BubbleTopRatio = closing.TopRatio;
+
+        if (save && !SuppressConfigSave)
+        {
+            _uiState.Save();
+        }
     }
 
     private void RepositionBubble()
@@ -695,7 +713,7 @@ public partial class MainWindow : Window
         if (_bubble is { IsVisible: true } bubble)
         {
             // 用气泡自己记住的锚点，别用 _uiState：用户这一次刚拖过还没保存
-            bubble.Place(ContentBounds(), bubble.OnRight, bubble.TopRatio);
+            bubble.Place(ContentBounds(), bubble.OnRight, bubble.TopRatio, bubble.Docked);
         }
     }
 
@@ -720,16 +738,24 @@ public partial class MainWindow : Window
             Math.Max(1, (p1.Y - p0.Y) / dpi.DpiScaleY));
     }
 
-    private void ExitCurrentDisplayMode()
+    /// <summary>
+    /// 气泡上的「恢复」：不管是全屏还是最大化，一步回到初始的常态显示
+    /// （侧栏、状态栏、标签栏都回来，窗口也不再铺满整块屏幕）。
+    /// </summary>
+    private void RestoreToNormal()
     {
         if (_fullscreen)
         {
             ExitFullscreen();
         }
-        else if (_layoutMaximized)
+
+        if (_layoutMaximized)
         {
             SetLayoutMaximized(false);
         }
+
+        // 状态栏/标签栏刚回来，内容区尺寸变了，气泡重新贴一次
+        UpdateFloatingBubble();
     }
 
     /// <summary>气泡面板里的「最小化」：主窗口收进任务栏，会话与隧道都保持不动。</summary>
@@ -1046,8 +1072,16 @@ public partial class MainWindow : Window
         return bubble.PanelOpen;
     }
 
-    /// <summary>自检用：不依赖鼠标，直接触发面板里的「退出最大化/全屏」。</summary>
-    internal void InvokeBubbleExitForTest() => _bubble?.InvokeExitForTest();
+    /// <summary>自检用：不依赖鼠标，直接触发面板里的「恢复」（退出最大化/全屏）。</summary>
+    internal void InvokeBubbleExitForTest() => _bubble?.InvokeRestore();
+
+    /// <summary>自检用：直接触发面板里的「全屏」。</summary>
+    internal void InvokeBubbleFullscreenForTest() => _bubble?.InvokeFullscreen();
+
+    /// <summary>自检用：面板三个按钮当前是否可点（全屏 / 恢复 / 最小化）。</summary>
+    internal (bool Fullscreen, bool Restore, bool Minimize) BubbleActionsForTest => _bubble is null
+        ? (false, false, false)
+        : _bubble.ActionStates;
 
     internal void ToggleBubblePanelForTest() => _bubble?.TogglePanelForTest();
 
@@ -1363,6 +1397,9 @@ public partial class MainWindow : Window
             StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x9C, 0xA3, 0xAF));
             SessionInfo.Text = string.Empty;
         }
+
+        // 切到/切走会话标签都要让气泡跟着出现或收起
+        UpdateFloatingBubble();
     }
 
     // ================= 侧栏拖动排序 =================
@@ -1545,6 +1582,22 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnSessionMenuDuplicate(object sender, RoutedEventArgs e)
+    {
+        if ((_contextMenuTarget ?? _vm.SelectedProfile) is { } profile)
+        {
+            DuplicateProfile(profile);
+        }
+    }
+
+    private async void OnSessionMenuDelete(object sender, RoutedEventArgs e)
+    {
+        if ((_contextMenuTarget ?? _vm.SelectedProfile) is { } profile)
+        {
+            await DeleteProfileAsync(profile);
+        }
+    }
+
     private async void OnSessionMenuDisconnect(object sender, RoutedEventArgs e)    {
         if (_contextMenuTarget is not { } profile)
         {
@@ -1630,6 +1683,30 @@ public partial class MainWindow : Window
         var menu = SessionList.ContextMenu;
         var running = _contextMenuTarget is { } p && _sessionViews.ContainsKey(p);
 
+        var dupItem = menu?.Items.OfType<MenuItem>()
+            .FirstOrDefault(m => MenuHeaderText(m) == "复制");
+        var delItem = menu?.Items.OfType<MenuItem>()
+            .FirstOrDefault(m => MenuHeaderText(m) == "删除主机");
+
+        // 点一次「复制」，确认真的多出一条、名字带「副本」；测完把这条复制品摘掉
+        var beforeCount = _vm.Profiles.Count;
+        var copyResult = "skipped";
+        if (dupItem is not null && _contextMenuTarget is { } source)
+        {
+            dupItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+            var made = _vm.SelectedProfile;
+            var added = _vm.Profiles.Count - beforeCount;
+            copyResult = $"{added}|{made?.DisplayTitle}|{made?.CardColorHex}|{made?.Host}";
+
+            if (made is not null && !ReferenceEquals(made, source) && _vm.Profiles.Contains(made))
+            {
+                _vm.Profiles.Remove(made);
+                _vm.SelectedProfile = source;
+                _vm.Save();
+            }
+        }
+
         var report = string.Join('\n',
             "MENU_OPEN=True",
             $"TARGET={_contextMenuTarget?.DisplayTitle ?? "(null)"}",
@@ -1637,7 +1714,11 @@ public partial class MainWindow : Window
             $"TARGET_HAS_SESSION={running}",
             $"CONNECT_ENABLED={MenuConnect.IsEnabled}",
             $"DISCONNECT_ENABLED={MenuDisconnect.IsEnabled}",
-            $"RECONNECT_ENABLED={MenuReconnect.IsEnabled}");
+            $"RECONNECT_ENABLED={MenuReconnect.IsEnabled}",
+            $"DUPLICATE_ITEM={dupItem is not null}",
+            $"DELETE_ITEM={delItem is not null}",
+            $"COPY_RESULT={copyResult}",
+            $"COUNT_RESTORED={_vm.Profiles.Count == beforeCount}");
 
         if (!keepOpen && menu is not null)
         {
@@ -1646,6 +1727,14 @@ public partial class MainWindow : Window
 
         return report;
     }
+
+    /// <summary>菜单项标题文字：有的项用字符串，有的用 TextBlock（为了单独上色）。</summary>
+    private static string? MenuHeaderText(MenuItem item) => item.Header switch
+    {
+        string text => text,
+        TextBlock block => block.Text,
+        _ => null
+    };
 
     /// <summary>自检用：关掉当前打开的侧栏右键菜单。</summary>
     internal void CloseSidebarMenuForTest()
@@ -1972,18 +2061,9 @@ public partial class MainWindow : Window
 
         if (activateFallback && Equals(_activeKey, profile))
         {
-            if (_sessionViews.Keys.FirstOrDefault() is { } next)
-            {
-                Activate(next);
-            }
-            else if (_tabHeaders.ContainsKey(ConfigTabKey))
-            {
-                Activate(ConfigTabKey);
-            }
-            else
-            {
-                Activate(HomeTabKey);
-            }
+            // 断开之后回主页：九宫格里还摆着这些主机，想重连点一下就行，
+            // 比留在一块已经断掉的黑屏上更直观
+            Activate(HomeTabKey);
         }
         else
         {
@@ -2042,26 +2122,53 @@ public partial class MainWindow : Window
 
     private void OnDuplicateClick(object sender, RoutedEventArgs e)
     {
-        if (_vm.SelectedProfile is not { } source)
+        if (_vm.SelectedProfile is { } source)
         {
-            return;
+            DuplicateProfile(source);
         }
+    }
 
-        var copy = source.CloneAsNew(source.Name + " 副本");
+    /// <summary>复制一份配置：紧跟原条目插入，名称加「副本」，然后选中新的一份。</summary>
+    private void DuplicateProfile(ConnectionProfile source)
+    {
+        var copy = source.CloneAsNew(MakeCopyName(source.Name));
         copy.LoopbackAddress = _vm.AllocateLoopbackAddress();
+
         var index = _vm.Profiles.IndexOf(source);
-        _vm.Profiles.Insert(index + 1, copy);
+        _vm.Profiles.Insert(index < 0 ? _vm.Profiles.Count : index + 1, copy);
         _vm.SelectedProfile = copy;
         _vm.Save();
+
+        _vm.Log(TunnelLogLevel.Info, $"已复制连接「{source.DisplayTitle}」→「{copy.DisplayTitle}」。");
+    }
+
+    /// <summary>
+    /// 名称加「副本」；已经叫「某某 副本」再复制一次就叫「某某 副本 2」，
+    /// 免得侧栏里出现一排一模一样的名字。
+    /// </summary>
+    private string MakeCopyName(string name)
+    {
+        var trimmed = string.IsNullOrWhiteSpace(name) ? "新建连接" : name.Trim();
+        var candidate = $"{trimmed} 副本";
+
+        for (var i = 2; _vm.Profiles.Any(p => p.DisplayTitle == candidate) && i < 1000; i++)
+        {
+            candidate = $"{trimmed} 副本 {i}";
+        }
+
+        return candidate;
     }
 
     private async void OnDeleteClick(object sender, RoutedEventArgs e)
     {
-        if (_vm.SelectedProfile is not { } target)
+        if (_vm.SelectedProfile is { } target)
         {
-            return;
+            await DeleteProfileAsync(target);
         }
+    }
 
+    private async Task DeleteProfileAsync(ConnectionProfile target)
+    {
         var hasCredential = WindowsCredentialStore.RdpCredentialExists(target.EffectiveLoopbackAddress);
 
         var message = $"确定删除连接「{target.DisplayTitle}」？";
@@ -2098,6 +2205,8 @@ public partial class MainWindow : Window
             ? _vm.Profiles[Math.Clamp(index, 0, _vm.Profiles.Count - 1)]
             : null;
         _vm.Save();
+
+        _vm.Log(TunnelLogLevel.Info, $"已删除连接「{target.DisplayTitle}」。");
     }
 
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e)

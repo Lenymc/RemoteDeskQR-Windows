@@ -75,6 +75,17 @@
                                           Click="OnSessionMenuEdit"
                                           ToolTip="在「配置」标签页里打开这台主机的设置" />
                                 <Separator />
+                                <MenuItem Header="复制"
+                                          Click="OnSessionMenuDuplicate"
+                                          ToolTip="按这台主机的配置复制一份（名称加「副本」，代理与选项一并复制）" />
+                                <MenuItem Click="OnSessionMenuDelete"
+                                          ToolTip="删除这台主机的配置（连同它在 Windows 凭据管理器里的密码记录）">
+                                    <!-- 用 TextBlock 当 Header 才能上红色：菜单的隐式样式会把前景色钉成浅色 -->
+                                    <MenuItem.Header>
+                                        <TextBlock Text="删除主机" Foreground="#F87171" />
+                                    </MenuItem.Header>
+                                </MenuItem>
+                                <Separator />
                                 <MenuItem x:Name="MenuDisconnect" Header="断开"
                                           Click="OnSessionMenuDisconnect" />
                                 <MenuItem x:Name="MenuReconnect" Header="重新连接"

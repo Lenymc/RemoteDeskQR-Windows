@@ -686,6 +686,38 @@ public partial class App : Application
             report.AppendLine(
                 $"SHOT_RESTORED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".restored.png"))}");
 
+            // ---- 常态也显示气泡 + 面板三个按钮（全屏 / 恢复 / 最小化）----
+            report.AppendLine("---- 常驻气泡与三个按钮 ----");
+            report.AppendLine($"BUBBLE_IN_NORMAL={window.BubbleVisible}");
+            var (actFull, actRestore, actMin) = window.BubbleActionsForTest;
+            report.AppendLine($"BUBBLE_ACTIONS_NORMAL={actFull},{actRestore},{actMin}");
+
+            window.InvokeBubbleFullscreenForTest();
+            await Task.Delay(1300);
+            report.AppendLine(window.ModeSnapshot("BUBBLE_FULLSCREEN"));
+            report.AppendLine(
+                $"SHOT_BUBBLE_FULL={CaptureScreen(window, Path.ChangeExtension(reportPath, ".bubblefull.png"))}");
+            (actFull, actRestore, actMin) = window.BubbleActionsForTest;
+            report.AppendLine($"BUBBLE_ACTIONS_FULL={actFull},{actRestore},{actMin}");
+            var fullFromBubble = window.WindowStyle == WindowStyle.None
+                                 && window.WindowState == WindowState.Maximized
+                                 && window.BubbleVisible;
+
+            window.InvokeBubbleExitForTest();
+            await Task.Delay(1300);
+            report.AppendLine(window.ModeSnapshot("BUBBLE_RESTORED"));
+            report.AppendLine(
+                $"SHOT_BUBBLE_RESTORED={CaptureScreen(window, Path.ChangeExtension(reportPath, ".bubblerestored.png"))}");
+            (actFull, actRestore, actMin) = window.BubbleActionsForTest;
+            report.AppendLine($"BUBBLE_ACTIONS_RESTORED={actFull},{actRestore},{actMin}");
+            var restoreFromBubble = window.SidebarVisible && window.StatusBarVisible
+                                    && window.TabBarVisible && window.BubbleVisible
+                                    && window.WindowStyle == WindowStyle.SingleBorderWindow
+                                    && window.WindowState == WindowState.Normal;
+
+            report.AppendLine($"FULL_FROM_BUBBLE={fullFromBubble}");
+            report.AppendLine($"RESTORE_FROM_BUBBLE={restoreFromBubble}");
+
             // ---- 断开后自动重连（最多 15 秒）----
             report.AppendLine("---- 自动重连 ----");
             await window.DisconnectActiveForTestAsync();
@@ -727,6 +759,9 @@ public partial class App : Application
             report.AppendLine(window.ModeSnapshot("DISCONNECTED_17S"));
             report.AppendLine($"MODE_EXIT_ON_DISCONNECT={window.SidebarVisible && window.StatusBarVisible}");
             report.AppendLine($"MODE_BUTTONS_ENABLED={window.ModeButtonsEnabled}");
+            report.AppendLine($"ACTIVE_TAB_AFTER_DISCONNECT={window.ActiveTabName}");
+            report.AppendLine($"HOME_AFTER_DISCONNECT={window.HomeVisible && window.ActiveTabName == "主页"}");
+            report.AppendLine($"BUBBLE_AFTER_DISCONNECT={window.BubbleVisible}");
             report.AppendLine(
                 $"SHOT_AFTER_DISCONNECT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".disconnect.png"))}");
         }

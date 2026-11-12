@@ -271,6 +271,7 @@ public sealed class ConnectionProfile : ObservableObject
             Note = Note,
             // 回环地址刻意不复制：副本要拿一个自己的地址，否则两条配置会争用同一份凭据
             SavePasswordToCredentialStore = SavePasswordToCredentialStore,
+            CardColor = CardColor,
             Proxy = Proxy.Clone(),
             Options = Options.Clone()
         };

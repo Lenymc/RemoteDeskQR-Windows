@@ -112,19 +112,33 @@
             </Setter>
         </Style>
 
-        <Style x:Key="PanelAction" TargetType="Button">            <Setter Property="Background" Value="#2E3646" />
+        <Style x:Key="PanelAction" TargetType="Button">
+            <Setter Property="Background" Value="#3B4453" />
+            <Setter Property="Foreground" Value="#F7F9FB" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="ActionBg" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="10,6">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                CornerRadius="6" Padding="6,6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground"
+                                                Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ActionBg" Property="Background" Value="#3B82F6" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#9BA4B3" />
+                                <Setter TargetName="ActionBg" Property="Background" Value="#2B323E" />
+                                <Setter Property="Cursor" Value="Arrow" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -204,26 +218,35 @@
 
                     <Border Height="1" Background="#333B4A" Margin="0,9,0,9" />
 
-                    <!-- 两个按钮等宽：中间单独留 6px 间距列，两侧都用 *，
-                         这样没有 Margin 吃掉宽度，两个按钮的外框才是真正一样大 -->
+                    <!-- 三个固定按钮：全屏 / 恢复 / 最小化，等宽。
+                         中间各留 6px 间距列，两侧都用 *，没有 Margin 吃宽度，三个外框才是真正一样大；
+                         常态下「恢复」置灰、已全屏时「全屏」置灰，按钮位置不跟着模式换 -->
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="6" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
-                        <Button Grid.Column="0" Style="{StaticResource PanelAction}"
-                                Click="OnExitModeClick">
-                            <TextBlock x:Name="ExitModeText" Text="退出全屏"
-                                       FontSize="12" Foreground="#F2F4F7"
-                                       TextAlignment="Center" />
+                        <Button x:Name="FullscreenAction" Grid.Column="0" Style="{StaticResource PanelAction}"
+                                Click="OnFullscreenClick" ToolTip="进入全屏：铺满整块屏幕，隐藏边框与任务栏">
+                            <!-- 前景色直接绑按钮：全局隐式 TextBlock 样式会把文字刷成深色，深底上等于隐形 -->
+                            <TextBlock Text="全屏" FontSize="12" TextAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                         </Button>
 
-                        <Button Grid.Column="2" Style="{StaticResource PanelAction}"
+                        <Button x:Name="RestoreAction" Grid.Column="2" Style="{StaticResource PanelAction}"
+                                Click="OnRestoreClick" ToolTip="退出最大化/全屏，回到初始的常态窗口">
+                            <TextBlock Text="恢复" FontSize="12" TextAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        </Button>
+
+                        <Button x:Name="MinimizeAction" Grid.Column="4" Style="{StaticResource PanelAction}"
                                 Click="OnMinimizeClick" ToolTip="最小化 RemoteDeskQR（会话保持连接）">
-                            <TextBlock Text="最小化" FontSize="12" Foreground="#F2F4F7"
-                                       TextAlignment="Center" />
+                            <TextBlock Text="最小化" FontSize="12" TextAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                         </Button>
                     </Grid>
 
