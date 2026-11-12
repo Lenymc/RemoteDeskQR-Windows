@@ -1359,6 +1359,14 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>自检用：连接失败覆盖层是否给出了「用系统远程桌面打开」降级入口。</summary>
+    internal bool FailureFallbackVisibleForTest =>
+        _sessionViews.Values.Any(v => v.FailureFallbackVisible);
+
+    /// <summary>自检用：连接失败覆盖层上显示的提示文字。</summary>
+    internal string FailureTextForTest =>
+        _sessionViews.Values.FirstOrDefault(v => v.FailureFallbackVisible)?.FailureText ?? string.Empty;
+
     internal string ModeSnapshot(string tag) =>
         $"{tag}: sidebar={SidebarPanel.Visibility} status={StatusBarHost.Visibility}"
         + $" tab={TabBarHost.Visibility} bubble={BubbleVisible} panel={BubblePanelOpen}"

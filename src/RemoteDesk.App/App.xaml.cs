@@ -74,6 +74,13 @@ public partial class App : Application
                 ? e.Args[probeIdx + 1]
                 : Path.Combine(Path.GetTempPath(), "remotedesk-rdp-probe.txt");
 
+            // 附加 --probe-failfirst 会在候选最前面插一个必然失败的 CLSID，
+            // 用于回归验证「不可用版本会被跳过」，正常诊断不要带这个参数。
+            if (e.Args.Any(a => a.Equals("--probe-failfirst", StringComparison.OrdinalIgnoreCase)))
+            {
+                Interop.RdpControlProbe.SimulateUnavailableFirst = true;
+            }
+
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
                 try
@@ -86,6 +93,28 @@ public partial class App : Application
                 }
 
                 Shutdown(0);
+            }));
+
+            return;
+        }
+
+        // 隐藏诊断开关：RemoteDeskQR.exe --ui-no-control <报告路径> [配置名]
+        // 模拟内嵌控件全部不可用，验证失败覆盖层的降级按钮与中文提示。
+        var noControlIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-no-control", StringComparison.OrdinalIgnoreCase));
+        if (noControlIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var noControlReport = noControlIdx + 1 < e.Args.Length
+                ? e.Args[noControlIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-no-control.txt");
+            var noControlProfile = noControlIdx + 2 < e.Args.Length
+                ? e.Args[noControlIdx + 2]
+                : "UI 自检会话";
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiNoControlAsync(noControlReport, noControlProfile);
             }));
 
             return;
@@ -530,6 +559,86 @@ public partial class App : Application
         keybd_event(vkCancel, 0, KeyEventKeyUp, UIntPtr.Zero);
         keybd_event(vkMenu, 0, KeyEventKeyUp, UIntPtr.Zero);
         keybd_event(vkControl, 0, KeyEventKeyUp, UIntPtr.Zero);
+    }
+
+    /// <summary>
+    /// 自检：模拟「这台电脑一个可实例化的内嵌 RDP 控件都没有」，
+    /// 验证连接失败时给出的是可操作的中文提示 + 一键降级到系统 mstsc 的按钮，
+    /// 而不是一句 COM HRESULT。
+    /// </summary>
+    private async Task RunUiNoControlAsync(string reportPath, string profileName)
+    {
+        var report = new StringBuilder();
+        Interop.RdpControlProbe.SimulateAllUnavailable = true;
+
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false,
+            Topmost = true
+        };
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            var profile = window.FindProfileByName(profileName);
+            if (profile is null)
+            {
+                report.AppendLine($"PROFILE={profileName} NOT_FOUND");
+                report.AppendLine("RESULT=fail");
+                TryWrite(reportPath, report.ToString());
+                window.Close();
+                Shutdown(9);
+                return;
+            }
+
+            report.AppendLine($"PROFILE={profile.DisplayTitle} {profile.TargetEndpoint}");
+
+            // 走真实的「首页卡片单击 → 连接」路径
+            window.ClickHomeCardForTest(profile);
+
+            var visible = false;
+            for (var i = 0; i < 120; i++)
+            {
+                await Task.Delay(250);
+                if (window.FailureFallbackVisibleForTest)
+                {
+                    visible = true;
+                    break;
+                }
+            }
+
+            await Task.Delay(400);
+            var text = window.FailureTextForTest.Replace(Environment.NewLine, " / ");
+            report.AppendLine($"FALLBACK_VISIBLE={visible}");
+            report.AppendLine($"FAILURE_TEXT={text}");
+            report.AppendLine($"SHOT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".failure.png"))}");
+
+            var ok = visible && text.Contains("系统远程桌面");
+            report.AppendLine($"RESULT={(ok ? "ok" : "fail")}");
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(ok ? 0 : 8);
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"RESULT=exception: {ex.Message}");
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(9);
+        }
+        finally
+        {
+            Interop.RdpControlProbe.SimulateAllUnavailable = false;
+        }
     }
 
     /// <summary>

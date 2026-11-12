@@ -197,7 +197,7 @@ Windows 整个 `127.0.0.0/8` 都是回环地址，所以每条连接都能有自
    - 优先用 **本地账户** 或 `主机名\用户名` 形式登录（走 NTLM，不受 SPN 影响）
    - 若仍失败，在「高级」页**关闭网络级别身份验证**，回退到传统 RDP 安全层（目标端需允许，且会降低安全性）
 3. **证书必然不匹配**。隧道入口是 `127.0.0.x`，服务器证书签发对象是真实主机名。「高级」页的「忽略服务器证书不匹配」默认开启，否则每次连接都会弹证书警告。
-4. **依赖 `mstscax.dll`**。该组件随 Windows 自带，但部分精简版 / PE 镜像裁掉了它，此时内嵌模式无法启动，程序会提示改用「系统 mstsc 打开」。程序会从新版到旧版依次尝试 v12 / v11 / v10 三套控件。
+4. **依赖 `mstscax.dll`**。该组件随 Windows 自带，但部分精简版 / PE / 升级残留的系统里，注册表有 CLSID、DLL 却不支持该版本（`CLASS_E_CLASSNOTAVAILABLE`），或整个组件被裁掉。程序不会只看注册表：它会对每个候选 CLSID 做一次真实的 `CoCreateInstance` + `IOleObject` 检查，从新版到旧版跳过不可用的版本，还会枚举本机实际注册的 ProgID 以兼容 v13+ 或更老版本。一个都不可用时，失败页会给出「用系统远程桌面打开」按钮，改用系统 mstsc（代理隧道照常生效）。
 5. **HTTP 代理仅支持 Basic 认证**。要求 NTLM/Negotiate 的代理需要换 SOCKS 或让代理侧放行。
 6. **企业代理常按端口放行**。CONNECT 到 3389 可能被策略拦截，返回 403 或 502。这需要在代理侧开通，客户端无法绕过。
 7. **SOCKS4 不支持 IPv6**，也没有密码字段（只有 USERID）。
@@ -214,6 +214,7 @@ Windows 整个 `127.0.0.0/8` 都是回环地址，所以每条连接都能有自
 | 测试连通性报 502 / 504 | 代理连不到目标 | 目标地址/端口错，或目标在代理侧不可达 |
 | SOCKS5 报「主机不可达」 | 代理解析不到域名 | 勾选/取消「由代理解析域名」换一种解析方式试试 |
 | 标签页一直停在「正在连接…」 | RDP 控件没拿到窗口句柄，或代理链路卡住 | 看状态栏的隧道入口是否分配成功；若提示「控件无法创建窗口」，见限制第 4 条 |
+| 「连接失败：ClassFactory 无法供应请求的类 (0x80040111)」 | 注册表里有 v12 CLSID，但本机 `mstscax.dll` 的类工厂不支持该版本（系统升级残留 / 精简镜像 / 第三方 RDP 客户端覆盖注册） | 新版本会自动跳过该 CLSID、回退到可用版本；若仍失败，点「用系统远程桌面打开」，或管理员命令行执行 `regsvr32 %WINDIR%\System32\mstscax.dll` 后重试。用 `--rdp-probe` 导出诊断报告可看到每个 CLSID 的 HRESULT 与 DLL 位数 |
 | 连上了但画面很卡 | 走了 TCP 回退 | 正常现象，见限制第 1 条；可把「连接类型」调成 LAN 提高压缩效率 |
 | 每次都弹证书警告 | 「忽略服务器证书不匹配」被关了 | 「高级」页重新打开 |
 | 程序启动后列表是空的 | 配置文件损坏 | 会在同目录留 `profiles.json.corrupt-<时间戳>` 备份，重新建连接即可 |
@@ -252,6 +253,7 @@ RemoteDesk.sln
 │  └─ RemoteDesk.App/                  WPF 外壳
 │     ├─ Interop/
 │     │  ├─ RdpActiveXHost.cs          mstscax.dll 控件宿主（AxHost）
+│     │  ├─ RdpControlProbe.cs         真实激活探测 + CLSID 回退 + 诊断报告
 │     │  └─ ComDyn.cs                  IDispatch 后期绑定读写控件属性
 │     ├─ Sessions/EmbeddedSession.cs   一条内嵌会话 = 隧道 + RDP 控件
 │     ├─ Views/                        ProfileEditor / SessionTabView
@@ -276,6 +278,14 @@ dotnet run --project tests/RemoteDesk.SelfTest
 自测会启动真实的 mock 代理（HTTP、SOCKS5、SOCKS4a）与回显服务器，逐项验证握手字节、认证头、ATYP 取值、隧道双向转发与并发，以及回环地址绑定和 Windows 凭据的写入/读取/覆盖/删除，共 21 项。
 
 ```bash
+# 控件兼容性诊断（换一台电脑连不上时先跑这个，不需要界面、不联网）：
+# 报告列出系统版本、进程位数、两份 mstscax.dll 的位数/版本，以及每个候选 CLSID
+# 的 CoCreateInstance HRESULT；SELECTED 就是程序最终选用的控件版本
+publish/RemoteDeskQR.exe --rdp-probe %TEMP%\rd-probe.txt
+
+# 自检：模拟「本机一个可用控件都没有」，验证失败提示与「用系统远程桌面打开」按钮
+publish/RemoteDeskQR.exe --ui-no-control %TEMP%\rd-no-control.txt
+
 # 界面自检：加载 XAML、捕获数据绑定错误、输出截图
 publish/RemoteDeskQR.exe --smoke-test %TEMP%\rd-smoke.txt
 

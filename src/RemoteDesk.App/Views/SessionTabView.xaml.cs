@@ -39,6 +39,14 @@ public partial class SessionTabView : UserControl
     /// <summary>状态词/灯色变化，供主窗口刷新状态栏。</summary>
     public event EventHandler? PresentationChanged;
 
+    /// <summary>自检用：失败覆盖层是否显示了降级到系统 mstsc 的按钮。</summary>
+    internal bool FailureFallbackVisible =>
+        OverlayExternalButton.Visibility == Visibility.Visible
+        && Overlay.Visibility == Visibility.Visible;
+
+    /// <summary>自检用：失败覆盖层当前显示的提示文字。</summary>
+    internal string FailureText => OverlayDetail.Text;
+
     /// <summary>诊断用：控件与 WindowsFormsHost 的句柄/尺寸状态。</summary>
     internal string HostState =>
         $"axHandle={_session?.Host.IsHandleCreated}, axSize={_session?.Host.Width}x{_session?.Host.Height},"

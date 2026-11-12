@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -45,6 +46,17 @@ internal static class RdpControlProbe
     private static readonly Lazy<RdpControlProbeResult> Cached =
         new(Run, LazyThreadSafetyMode.ExecutionAndPublication);
 
+    /// <summary>
+    /// 自检开关：在候选列表最前面塞一个必然失败的 CLSID，用来验证
+    /// 「某个版本不可用时会继续回退到下一个版本」，正常启动永远是 false。
+    /// </summary>
+    internal static bool SimulateUnavailableFirst { get; set; }
+
+    /// <summary>自检开关：模拟「本机一个可用控件都没有」，验证失败提示与降级入口。</summary>
+    internal static bool SimulateAllUnavailable { get; set; }
+
+    private const string BogusClsid = "{DEADBEEF-0000-0000-0000-000000000001}";
+
     [DllImport("ole32.dll", PreserveSig = true)]
     private static extern int CoCreateInstance(
         ref Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, ref Guid riid, out IntPtr ppv);
@@ -82,6 +94,13 @@ internal static class RdpControlProbe
         sb.AppendLine($"System32\\mstscax.dll：{DescribeDll(Environment.ExpandEnvironmentVariables(@"%WINDIR%\System32\mstscax.dll"))}");
         sb.AppendLine($"SysWOW64\\mstscax.dll：{DescribeDll(Environment.ExpandEnvironmentVariables(@"%WINDIR%\SysWOW64\mstscax.dll"))}");
         sb.AppendLine();
+
+        if (SimulateAllUnavailable)
+        {
+            sb.AppendLine("自检：模拟所有 CLSID 均不可用（跳过真实探测），用于验证界面的降级路径。");
+            sb.AppendLine("SELECTED=(none)");
+            return new RdpControlProbeResult(null, sb.ToString());
+        }
 
         var candidates = BuildPrimaryCandidates();
         string? selected = null;
@@ -145,6 +164,11 @@ internal static class RdpControlProbe
             }
 
             list.Add(new Candidate(clsid, version, label, list.Count));
+        }
+
+        if (SimulateUnavailableFirst)
+        {
+            Add(BogusClsid, 99, "自检注入：未注册的假 CLSID（验证失败后继续回退）");
         }
 
         Add(RdpActiveXHost.ClsidV12, 12, "Microsoft RDP Client Control - version 12");
@@ -276,7 +300,7 @@ internal static class RdpControlProbe
         try
         {
             var oleIid = IidIOleObject;
-            var oleHr = Marshal.QueryInterface(unknown, ref oleIid, out var olePtr);
+            var oleHr = Marshal.QueryInterface(unknown, in oleIid, out var olePtr);
             ole = oleHr == 0;
             if (olePtr != IntPtr.Zero)
             {
