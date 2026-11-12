@@ -72,6 +72,10 @@ RDP 客户端不能"从零手写"。完整的 RDP 协议栈涉及 X.224 / MCS �
     「最小化」= 把主窗口收进任务栏、会话保持连接
   - 松手吸回最近的左右边缘；位置、竖直比例、透明度都会记住（存 `ui.json`）
   - 退出这两种模式也可以直接按 **Ctrl+Alt+Break**（与 mstsc 一致）或 `Esc`（焦点在 WPF 上时）
+- **全局快捷键可自定义**：标签栏右上角「设置」里录制，默认 **Ctrl+Alt+M = 最小化 / 恢复**、
+  **Ctrl+Alt+Break = 逐级退出全屏与最大化布局**。改完立即生效并写进 `ui.json`
+  （`MinimizeHotkey` / `EscapeHotkey`，空串 = 这条功能不要热键）；录制时必须带 Ctrl / Alt / Win 之一，
+  与别的程序撞车时状态栏会提示「热键被占用」。走的是 `RegisterHotKey`，远程画面全屏、焦点在 RDP 控件里照样管用
 - **启动首页是九宫格**：把已配置的远程主机按三列摆开（名称 / 地址 / 代理 / 运行状态），
   卡片高 120px、内容垂直居中，**单击卡片以常规模式连上**（不再自动最大化，想直接铺满就右键「最大化连接」），
   右键有「连接 / 最大化连接 / 卡片颜色 / 断开 / 重新连接」；「新建连接」在右上角
@@ -287,6 +291,10 @@ publish/RemoteDeskQR.exe --ui-menu %TEMP%\rd-menu.txt
 # 测试连通性自检：结果必须只出现在状态栏（不弹窗），另用一条不完整配置再测一次
 publish/RemoteDeskQR.exe --ui-test "UI 自检会话" %TEMP%\rd-test.txt
 
+# 全局快捷键自检：默认组合能把窗口收起/还原 → 改成 Ctrl+Shift+F9 后立刻生效并落盘 →
+# 空串 = 不注册 → 打开设置窗口截图。测试前后自动备份并还原 ui.json
+publish/RemoteDeskQR.exe --hotkeys %TEMP%\rd-hotkeys.txt
+
 # 显示模式自检：普通 → 最大化布局 → 全屏 → 还原，量面板可见性与窗口样式；
 # 中间用真实鼠标把悬浮气泡往下拖 60px、右键弹面板再右键收起、单击确认最小化、双击确认只切换、
 # 拉一次透明度、最小化再从任务栏还原、点「退出最大化」，最后按两次 Ctrl+Alt+Break 验证热键逐级退出
@@ -362,6 +370,10 @@ publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-fs.txt <�
 - **全屏时不要指望 `Esc`。** 键盘被内嵌的 RDP 控件拿走，WPF 根本收不到按键，所以用 `RegisterHotKey`
   注册系统级热键 `Ctrl+Alt+Break`（与 mstsc 一致），在 `HwndSource` 的 `WndProc` 里处理 `WM_HOTKEY`。
   `Esc` 只作为焦点还在 WPF 上时的兜底。
+- **录制热键之前必须先把已注册的组合注销掉。** `RegisterHotKey` 占住的组合会被系统直接吞掉，
+  窗口根本收不到 `KeyDown`；不先 `UnregisterHotKey` 的话，用户在设置里按「当前正在用的那个」组合录不进去。
+- **WPF 的 `Key` 枚举里没有 `Break`。** `VK_CANCEL`（0x03）那个键叫 `Key.Cancel`，配置里仍按习惯写成
+  `Ctrl+Alt+Break`，解析时映射到 `Key.Cancel`——不映射的话这条会解析成 null，静默不注册（实测踩过）。
 - **「最大化」与「全屏」是两个不同的东西**：前者只藏侧栏、状态栏、标签栏，保留窗口标题栏；后者连窗口边框、
   标题栏一起藏掉。两者都用同一套 `ApplyChrome()` 算可见性，避免状态互相打架。
 - **折叠侧栏列时先放掉 `MinWidth`。** 列上设了 `MinWidth=180` 时，`Width=0` 依然会被撑到 180。

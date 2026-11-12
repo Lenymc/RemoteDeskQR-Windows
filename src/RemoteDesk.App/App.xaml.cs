@@ -198,6 +198,25 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证「全局快捷键可自定义 + 热键最小化 / 恢复」：
+        //   RemoteDeskQR.exe --hotkeys <报告路径>
+        var hotkeyIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--hotkeys", StringComparison.OrdinalIgnoreCase));
+        if (hotkeyIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var hotkeyReport = hotkeyIdx + 1 < e.Args.Length
+                ? e.Args[hotkeyIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-hotkeys.txt");
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiHotkeysAsync(hotkeyReport);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证「内嵌桌面真的画在标签页里」：
         //   RemoteDeskQR.exe --ui-connect <host> <port> <user> <报告路径> [密码]
         // 附带 --ui-cycle 时还会再走一遍「断开 → 重连」，验证控件释放顺序。
@@ -1244,6 +1263,104 @@ public partial class App : Application
             report.AppendLine("RESULT=fail");
             TryWrite(reportPath, report.ToString());
             Shutdown(9);
+        }
+    }
+
+    /// <summary>
+    /// 自检：全局快捷键。既验证「热键消息能把窗口收起/还原」，也验证「改成自定义组合后
+    /// 立刻生效并落盘」。改的是真 ui.json，所以前后备份还原。
+    /// </summary>
+    private async Task RunUiHotkeysAsync(string reportPath)
+    {
+        var report = new StringBuilder();
+
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteDesk");
+        var uiFile = Path.Combine(dir, "ui.json");
+        var uiBackup = ReadOrNull(uiFile);
+
+        MainWindow? window = null;
+
+        try
+        {
+            window = new MainWindow
+            {
+                SuppressConfigSave = true,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = 60,
+                Top = 60,
+                Width = 1180,
+                Height = 760,
+                ShowInTaskbar = false,
+                Topmost = true
+            };
+
+            window.Show();
+            window.Activate();
+            await Task.Delay(800);
+
+            report.AppendLine($"HOTKEY_DEFAULT={window.HotkeyStateForTest}");
+
+            // 1) 默认组合：走真正的 WM_HOTKEY 分发路径把窗口收起来，再按一次还原
+            window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
+            await Task.Delay(600);
+            var minOk = window.StateForTest == WindowState.Minimized;
+            report.AppendLine($"MINIMIZED_BY_HOTKEY={minOk}");
+
+            window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
+            await Task.Delay(900);
+            var restoreOk = window.StateForTest != WindowState.Minimized;
+            report.AppendLine($"RESTORED_BY_HOTKEY={restoreOk}");
+
+            // 2) 改成自定义组合：注册要成功，并且新组合立刻能用
+            var error = window.SetHotkeysForTest("Ctrl+Shift+F9", "Ctrl+Alt+Break");
+            report.AppendLine($"CUSTOM_REGISTERED={error is null}");
+            report.AppendLine($"HOTKEY_CUSTOM={window.HotkeyStateForTest}");
+
+            await Task.Delay(200);
+            var saved = UiState.Load().MinimizeHotkey;
+            report.AppendLine($"SAVED_MIN={saved}");
+            report.AppendLine($"SAVED_OK={saved == "Ctrl+Shift+F9"}");
+
+            window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
+            await Task.Delay(600);
+            var customMinOk = window.StateForTest == WindowState.Minimized;
+            report.AppendLine($"MINIMIZED_BY_CUSTOM={customMinOk}");
+
+            window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
+            await Task.Delay(900);
+
+            // 3) 设置窗口本身：此时两条热键都是真实的组合，截一张看排版
+            var dialog = window.OpenSettingsForTest();
+            await Task.Delay(800);
+            report.AppendLine(
+                $"SHOT_SETTINGS={CaptureScreen(window, Path.ChangeExtension(reportPath, ".settings.png"))}");
+            dialog.Close();
+            window.CloseSettingsForTest();
+
+            // 4) 允许「不要热键」：空串应解析成不注册，而不是回落到默认值
+            var disableError = window.SetHotkeysForTest(string.Empty, string.Empty);
+            report.AppendLine($"DISABLE_APPLIED={disableError is null}");
+            report.AppendLine($"HOTKEY_DISABLED={window.HotkeyStateForTest}");
+            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none";
+
+            var pass = minOk && restoreOk && error is null && saved == "Ctrl+Shift+F9"
+                       && customMinOk && disabledOk;
+
+            report.AppendLine($"RESULT={(pass ? "ok" : "fail")}");
+            TryWrite(reportPath, report.ToString());
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
+            report.AppendLine("RESULT=fail");
+            TryWrite(reportPath, report.ToString());
+        }
+        finally
+        {
+            window?.Close();
+            RestoreOrDelete(uiFile, uiBackup);
+            Shutdown();
         }
     }
 

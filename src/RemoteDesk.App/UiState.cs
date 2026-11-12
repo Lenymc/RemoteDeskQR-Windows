@@ -39,6 +39,20 @@ internal sealed class UiState
     /// <summary>关闭时窗口是不是处于系统最大化（不是程序自己的「最大化布局」）。</summary>
     public bool WindowMaximized { get; set; }
 
+    // ---- 全局快捷键 ----
+    // 存成 "Ctrl+Alt+M" 这种文本，方便手改也方便跨机器搬。
+    // 空串 = 这条功能不设热键；老版本 ui.json 里没有这两个字段时保持下面的默认值。
+
+    public const string DefaultMinimizeHotkey = "Ctrl+Alt+M";
+
+    public const string DefaultEscapeHotkey = "Ctrl+Alt+Break";
+
+    /// <summary>最小化 / 恢复主窗口（全局，全屏里也管用）。</summary>
+    public string MinimizeHotkey { get; set; } = DefaultMinimizeHotkey;
+
+    /// <summary>退出全屏 / 退出最大化布局（默认沿用 mstsc 的 Ctrl+Alt+Break）。</summary>
+    public string EscapeHotkey { get; set; } = DefaultEscapeHotkey;
+
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "RemoteDesk",

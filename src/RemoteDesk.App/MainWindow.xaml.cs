@@ -274,9 +274,8 @@ public partial class MainWindow : Window
     private IntPtr _hwnd;
     private HwndSource? _hwndSource;
 
-    private const int HotkeyFullscreen = 0x9001;    private const uint ModAlt = 0x0001;
-    private const uint ModControl = 0x0002;
-    private const uint VkCancelOrBreak = 0x03;
+    private const int HotkeyFullscreen = 0x9001;
+    private const int HotkeyMinimize = 0x9002;
     private const int WmHotkey = 0x0312;
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -284,6 +283,9 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessageW(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -293,37 +295,154 @@ public partial class MainWindow : Window
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
 
-        // 注册失败（被别的程序占用）不影响其余功能，只是全屏时少一条退路
-        if (!RegisterHotKey(_hwnd, HotkeyFullscreen, ModControl | ModAlt, VkCancelOrBreak))
-        {
-            _vm.Log(TunnelLogLevel.Warning,
-                "无法注册退出全屏热键 Ctrl+Alt+Break（可能被其他程序占用），全屏时请用 Esc 退出。");
-        }
+        // 注册失败（被别的程序占用）不影响其余功能，只是少一条退路
+        ApplyHotkeys();
 
         // 放在这里还原：已经过了 XAML 的 CenterScreen，又还没画出第一帧，不会看到窗口跳一下
         RestoreWindowGeometry();
     }
 
+    // ================= 全局快捷键 =================
+    // 两条：最小化/恢复（默认 Ctrl+Alt+M）、退出全屏（默认 Ctrl+Alt+Break，沿用 mstsc 习惯）。
+    // 都能在「设置」里改，存进 ui.json；空串表示这条功能不设热键。
+
+    private HotkeyBinding? _minimizeHotkey;
+    private HotkeyBinding? _escapeHotkey;
+
+    /// <summary>从最小化还原时回到哪个窗口状态。全屏其实也是 Maximized，所以要记下来。</summary>
+    private WindowState _stateBeforeMinimize = WindowState.Normal;
+
+    /// <summary>
+    /// 按 ui.json 里的设置（重新）注册两条热键。返回给用户看的提示，
+    /// null 表示都注册上了。改完设置立刻调用，不用重启。
+    /// </summary>
+    internal string? ApplyHotkeys()
+    {
+        _escapeHotkey = ResolveHotkey(_uiState.EscapeHotkey, UiState.DefaultEscapeHotkey);
+        _minimizeHotkey = ResolveHotkey(_uiState.MinimizeHotkey, UiState.DefaultMinimizeHotkey);
+
+        var conflicts = new List<string>();
+
+        if (TryRegisterHotkey(HotkeyFullscreen, _escapeHotkey))
+        {
+            // 注册成功，什么都不用做
+        }
+        else if (_escapeHotkey is not null)
+        {
+            conflicts.Add($"「{_escapeHotkey}」退出全屏");
+        }
+
+        if (TryRegisterHotkey(HotkeyMinimize, _minimizeHotkey))
+        {
+            // 同上
+        }
+        else if (_minimizeHotkey is not null)
+        {
+            conflicts.Add($"「{_minimizeHotkey}」最小化");
+        }
+
+        if (conflicts.Count == 0)
+        {
+            return null;
+        }
+
+        var message = $"热键被占用，未能注册：{string.Join('、', conflicts)}，请换一个组合";
+        _vm.Log(TunnelLogLevel.Warning, message);
+        return message;
+    }
+
+    /// <summary>
+    /// 文本 → 热键。null 视为没配过，用默认值；空串视为用户明确关掉了这条热键。
+    /// </summary>
+    private static HotkeyBinding? ResolveHotkey(string? text, string fallback)
+    {
+        if (text is null)
+        {
+            return HotkeyBinding.Parse(fallback);
+        }
+
+        if (text.Trim().Length == 0)
+        {
+            return null;
+        }
+
+        return HotkeyBinding.Parse(text) ?? HotkeyBinding.Parse(fallback);
+    }
+
+    private bool TryRegisterHotkey(int id, HotkeyBinding? binding)
+    {
+        if (_hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        // 先注销再注册：改键时同一个 id 直接覆盖，免得残留旧组合
+        UnregisterHotKey(_hwnd, id);
+
+        if (binding is null || !binding.IsUsable)
+        {
+            return false;
+        }
+
+        return RegisterHotKey(_hwnd, id, binding.ModifierBits, binding.VirtualKey);
+    }
+
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WmHotkey && wParam.ToInt32() == HotkeyFullscreen)
+        if (msg == WmHotkey)
         {
-            _hotkeyCount++;
+            switch (wParam.ToInt32())
+            {
+                case HotkeyFullscreen:
+                    _hotkeyCount++;
 
-            // 逐级退出：先退全屏（回到最大化布局），再退最大化布局。
-            if (_fullscreen)
-            {
-                ExitFullscreen();
-                handled = true;
-            }
-            else if (_layoutMaximized)
-            {
-                SetLayoutMaximized(false);
-                handled = true;
+                    // 逐级退出：先退全屏（回到最大化布局），再退最大化布局。
+                    if (_fullscreen)
+                    {
+                        ExitFullscreen();
+                        handled = true;
+                    }
+                    else if (_layoutMaximized)
+                    {
+                        SetLayoutMaximized(false);
+                        handled = true;
+                    }
+
+                    break;
+
+                case HotkeyMinimize:
+                    ToggleMinimizeViaHotkey();
+                    handled = true;
+                    break;
             }
         }
 
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 热键是最小化 / 恢复的开关：已经最小化了就还原，否则最小化。
+    /// 只做「最小化」的话，全屏状态下把窗口收起来之后就只能去摸鼠标了。
+    /// </summary>
+    private void ToggleMinimizeViaHotkey()
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            RestoreFromMinimize();
+            return;
+        }
+
+        MinimizeMainWindow();
+    }
+
+    private void RestoreFromMinimize()
+    {
+        WindowState = _stateBeforeMinimize == WindowState.Minimized
+            ? WindowState.Normal
+            : _stateBeforeMinimize;
+
+        // 从任务栏/热键还原时窗口不一定拿到前台，显式提一下
+        Activate();
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
@@ -771,7 +890,7 @@ public partial class MainWindow : Window
 
         bubble.SetOpacity(_uiState.BubbleOpacity);
         bubble.SetHost(profile.DisplayTitle, profile.CardColorHex);
-        bubble.Note("单击最小化 · 双击切换主机 · 右键打开设置 · Ctrl+Alt+Break 退出");
+        bubble.SetGestureHint(_minimizeHotkey?.ToString());
 
         return bubble;
     }
@@ -988,6 +1107,12 @@ public partial class MainWindow : Window
     /// <summary>气泡面板里的「最小化」：主窗口收进任务栏，会话与隧道都保持不动。</summary>
     private void MinimizeMainWindow()
     {
+        // 全屏时 WindowState 是 Maximized，还原时要回到它，否则一按热键就从满屏缩成小窗
+        if (WindowState != WindowState.Minimized)
+        {
+            _stateBeforeMinimize = WindowState;
+        }
+
         StopLatencyWatch();
         HideAllBubbles();
         WindowState = WindowState.Minimized;
@@ -1561,6 +1686,54 @@ public partial class MainWindow : Window
     {
         get => WindowState;
         set => WindowState = value;
+    }
+
+    // ================= 全局快捷键的自检钩子 =================
+
+    /// <summary>自检用：两条热键当前绑定的组合。</summary>
+    internal string HotkeyStateForTest =>
+        $"min={( _minimizeHotkey?.ToString() ?? "none")};esc={(_escapeHotkey?.ToString() ?? "none")}";
+
+    /// <summary>
+    /// 自检用：发一条 WM_HOTKEY 给窗口自己，走的是和真按键完全一样的分发路径
+    /// （RegisterHotKey 注册的组合没法用 SendInput 模拟，系统会挡掉）。
+    /// </summary>
+    internal bool SimulateHotkeyForTest(int which)
+    {
+        var id = which == HotkeyMinimize ? HotkeyMinimize : HotkeyFullscreen;
+        return _hwnd != IntPtr.Zero
+               && PostMessageW(_hwnd, WmHotkey, new IntPtr(id), IntPtr.Zero);
+    }
+
+    internal int MinimizeHotkeyIdForTest => HotkeyMinimize;
+
+    /// <summary>自检用：直接改两条热键并立即生效（等价于在设置窗口里改完保存）。</summary>
+    internal string? SetHotkeysForTest(string minimize, string escape)
+    {
+        _uiState.MinimizeHotkey = minimize;
+        _uiState.EscapeHotkey = escape;
+
+        // 自检要看得到落盘，所以这里不看 SuppressConfigSave
+        _uiState.Save();
+        return ApplyHotkeys();
+    }
+
+    /// <summary>自检用：把设置窗口非模态地打开，好用屏幕拷贝拍一张。</summary>
+    internal SettingsDialog? SettingsWindowForTest => _settingsForTest;
+
+    private SettingsDialog? _settingsForTest;
+
+    internal SettingsDialog OpenSettingsForTest()
+    {
+        _settingsForTest = new SettingsDialog(_minimizeHotkey, _escapeHotkey) { Owner = this };
+        _settingsForTest.Show();
+        return _settingsForTest;
+    }
+
+    internal void CloseSettingsForTest()
+    {
+        _settingsForTest?.Close();
+        _settingsForTest = null;
     }
 
     /// <summary>自检用：用真实鼠标把气泡往下拖一段，返回拖动前后的 Top。</summary>
@@ -2542,6 +2715,50 @@ public partial class MainWindow : Window
         }
     }
 
+    // ================= 设置（全局快捷键） =================
+
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
+    {
+        // 录制期间必须先把已注册的热键撤掉：RegisterHotKey 占住的组合会被系统直接吞掉，
+        // 不撤的话用户在设置里按「现在的」那个组合，窗口根本收不到 KeyDown。
+        if (_hwnd != IntPtr.Zero)
+        {
+            UnregisterHotKey(_hwnd, HotkeyFullscreen);
+            UnregisterHotKey(_hwnd, HotkeyMinimize);
+        }
+
+        var dialog = new SettingsDialog(_minimizeHotkey, _escapeHotkey) { Owner = this };
+        var saved = dialog.ShowDialog() == true && dialog.Saved;
+
+        if (!saved)
+        {
+            ApplyHotkeys();
+            return;
+        }
+
+        _uiState.MinimizeHotkey = dialog.MinimizeHotkey?.ToSettingString() ?? string.Empty;
+        _uiState.EscapeHotkey = dialog.EscapeHotkey?.ToSettingString() ?? string.Empty;
+
+        if (!SuppressConfigSave)
+        {
+            _uiState.Save();
+        }
+
+        var warning = ApplyHotkeys();
+        FlashStatus(
+            warning ?? $"快捷键已生效：{NameOf(_minimizeHotkey)} 最小化 / 恢复",
+            warning is null,
+            warning);
+
+        // 气泡底部那行提示里也带着热键，改完顺手刷一下
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetGestureHint(_minimizeHotkey?.ToString());
+        }
+    }
+
+    private static string NameOf(HotkeyBinding? binding) => binding?.ToString() ?? "未设置";
+
     // ================= 连通性测试 =================
 
     /// <summary>
@@ -2929,6 +3146,7 @@ public partial class MainWindow : Window
         if (_hwnd != IntPtr.Zero)
         {
             UnregisterHotKey(_hwnd, HotkeyFullscreen);
+            UnregisterHotKey(_hwnd, HotkeyMinimize);
         }
 
         _hwndSource?.RemoveHook(WndProc);

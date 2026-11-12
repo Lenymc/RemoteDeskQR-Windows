@@ -543,6 +543,16 @@ public partial class FullscreenBubble : Window
 
     public void Note(string text) => PanelHint.Text = text;
 
+    /// <summary>
+    /// 面板底部那行手势提示。热键可自定义，所以这段文字不能在 XAML 里写死，
+    /// 改完设置由主窗口调一次刷回来。
+    /// </summary>
+    public void SetGestureHint(string? minimizeHotkey)
+    {
+        var hotkey = string.IsNullOrWhiteSpace(minimizeHotkey) ? "热键" : minimizeHotkey;
+        PanelHint.Text = $"单击最小化 · 双击切换主机 · 右键打开设置 · {hotkey} 收起 / 恢复";
+    }
+
     // ================= 透明度 =================
 
     private double _surfaceOpacity = 0.5;
