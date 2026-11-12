@@ -108,7 +108,7 @@
 
                     <Border Grid.Row="2" Background="{StaticResource SidebarPanelBrush}"
                             BorderBrush="{StaticResource SidebarLineBrush}" BorderThickness="0,1,0,0"
-                            Padding="10,8">
+                            Padding="10,5">
                         <StackPanel Orientation="Horizontal">
                             <Button Content="新建" Style="{StaticResource DarkToolButton}" Click="OnNewClick" />
                             <Button Content="复制" Style="{StaticResource DarkToolButton}" Margin="6,0,0,0"
@@ -165,7 +165,7 @@
 
                         <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
                                       VerticalScrollBarVisibility="Disabled" Padding="6,0">
-                            <StackPanel x:Name="TabStrip" Orientation="Horizontal" Height="40" />
+                            <StackPanel x:Name="TabStrip" Orientation="Horizontal" Height="30" />
                         </ScrollViewer>
 
                         <!-- 会话操作：紧贴标签栏右侧，不再单独占一条顶栏 -->
@@ -177,7 +177,7 @@
                             <Button x:Name="FullscreenButton" Content="全屏" Style="{StaticResource BarButton}"
                                     Click="OnToggleFullscreenClick" Margin="0,0,6,0"
                                     ToolTip="全屏显示，隐藏窗口边框与所有面板。按 Ctrl+Alt+Break 退出" />
-                            <Border Width="1" Background="{StaticResource SidebarLineBrush}" Margin="4,9"
+                            <Border Width="1" Background="{StaticResource SidebarLineBrush}" Margin="4,6"
                                     HorizontalAlignment="Left" />
                             <Button Content="测试连通性" Style="{StaticResource BarButton}"
                                     Click="OnTestClick" Margin="12,0,8,0" />

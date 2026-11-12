@@ -102,6 +102,26 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证「窗口位置与尺寸记忆」：
+        //   RemoteDeskQR.exe --ui-geom <报告路径>
+        // 测试前后会备份并还原 ui.json / profiles.json，不污染真实配置。
+        var geomIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-geom", StringComparison.OrdinalIgnoreCase));
+        if (geomIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var geomReport = geomIdx + 1 < e.Args.Length
+                ? e.Args[geomIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-geom.txt");
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiGeometryAsync(geomReport);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证侧栏右键菜单：
         //   RemoteDeskQR.exe --ui-menu <报告路径>
         var menuIdx = Array.FindIndex(e.Args, a =>
@@ -537,6 +557,156 @@ public partial class App : Application
             report.AppendLine($"RESULT=exception: {ex.Message}");
             TryWrite(reportPath, report.ToString());
             Shutdown(9);
+        }
+    }
+
+    /// <summary>
+    /// 验证窗口位置/尺寸记忆：摆一个特定矩形 → 落盘 → 新开一个窗口看是否还原；
+    /// 再验证「最大化时存的是还原态矩形而不是撑满后的屏幕尺寸」。
+    /// </summary>
+    private async Task RunUiGeometryAsync(string reportPath)
+    {
+        var report = new StringBuilder();
+
+        // 下面要关掉第一个窗口再开第二个（模拟重启），默认的「最后一个窗口关闭即退出」会
+        // 直接把进程干掉、报告都来不及写，所以这里改成显式退出。
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteDesk");
+        var uiFile = Path.Combine(dir, "ui.json");
+        var profileFile = Path.Combine(dir, "profiles.json");
+
+        // 这个开关会真的写配置，所以先备份，结束后原样还原
+        var uiBackup = ReadOrNull(uiFile);
+        var profileBackup = ReadOrNull(profileFile);
+
+        const double targetLeft = 236;
+        const double targetTop = 152;
+        const double targetWidth = 1180;
+        const double targetHeight = 812;
+
+        try
+        {
+            var first = new MainWindow { ShowInTaskbar = false, Topmost = true };
+            first.Show();
+            first.Activate();
+            first.UpdateLayout();
+            first.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            await Task.Delay(600);
+
+            first.SetWindowGeometryForTest(targetLeft, targetTop, targetWidth, targetHeight);
+            await Task.Delay(400);
+            report.AppendLine($"APPLIED={FormatRect(first.WindowGeometry)}");
+
+            // 这里刻意不手动落盘：等 0.8 秒的防抖计时器自己写，才是真实拖窗口走的路径
+            await Task.Delay(1400);
+
+            var saved = UiState.Load();
+            var saveOk = Near(saved.WindowLeft, targetLeft) && Near(saved.WindowTop, targetTop)
+                         && Near(saved.WindowWidth, targetWidth) && Near(saved.WindowHeight, targetHeight)
+                         && !saved.WindowMaximized;
+            report.AppendLine(
+                $"SAVED={saved.WindowLeft:F0},{saved.WindowTop:F0},{saved.WindowWidth:F0},{saved.WindowHeight:F0}"
+                + $" maximized={saved.WindowMaximized}");
+            report.AppendLine($"SAVE_OK={saveOk}");
+
+            // 最大化：写进去的必须是还原态矩形（1180×812），不是屏幕尺寸
+            first.WindowState = WindowState.Maximized;
+            await Task.Delay(700);
+            first.CaptureWindowGeometryForTest();
+            await Task.Delay(300);
+
+            var savedWhenMax = UiState.Load();
+            var saveMaxOk = savedWhenMax.WindowMaximized
+                            && Near(savedWhenMax.WindowWidth, targetWidth)
+                            && Near(savedWhenMax.WindowHeight, targetHeight);
+            report.AppendLine(
+                $"SAVED_WHEN_MAX={savedWhenMax.WindowWidth:F0}x{savedWhenMax.WindowHeight:F0}"
+                + $" maximized={savedWhenMax.WindowMaximized}");
+            report.AppendLine($"SAVE_MAX_OK={saveMaxOk}");
+
+            first.WindowState = WindowState.Normal;
+            await Task.Delay(400);
+            var showShot = Capture(first, Path.ChangeExtension(reportPath, ".first.png"));
+            report.AppendLine($"SHOT_FIRST={showShot}");
+            first.Close();
+            await Task.Delay(600);
+
+            // 把「上次是最大化」清掉，单独验还原态的尺寸/位置
+            var reset = UiState.Load();
+            reset.WindowMaximized = false;
+            reset.Save();
+
+            // 新开一个窗口 ≙ 重新启动程序
+            var second = new MainWindow { ShowInTaskbar = false, Topmost = true };
+            second.Show();
+            second.UpdateLayout();
+            await Task.Delay(800);
+
+            var restored = second.WindowGeometry;
+            report.AppendLine($"RESTORED={FormatRect(restored)}");
+
+            var restoreOk = Near(restored.Left, targetLeft) && Near(restored.Top, targetTop)
+                            && Near(restored.Width, targetWidth) && Near(restored.Height, targetHeight);
+            report.AppendLine($"RESTORE_OK={restoreOk}");
+            report.AppendLine($"SHOT_RESTORED={Capture(second, Path.ChangeExtension(reportPath, ".restored.png"))}");
+
+            second.Close();
+            await Task.Delay(300);
+
+            report.AppendLine($"RESULT={(saveOk && saveMaxOk && restoreOk ? "ok" : "fail")}");
+            TryWrite(reportPath, report.ToString());
+        }
+        catch (Exception ex)
+        {
+            TryWrite(reportPath, report.Append($"{ex}\nRESULT=fail").ToString());
+        }
+        finally
+        {
+            RestoreOrDelete(uiFile, uiBackup);
+            RestoreOrDelete(profileFile, profileBackup);
+            Shutdown();
+        }
+    }
+
+    private static bool Near(double? actual, double expected) =>
+        actual is { } v && Math.Abs(v - expected) <= 2;
+
+    private static string FormatRect((double Left, double Top, double Width, double Height, bool Maximized) r) =>
+        $"left={r.Left:F0} top={r.Top:F0} size={r.Width:F0}x{r.Height:F0} maximized={r.Maximized}";
+
+    private static byte[]? ReadOrNull(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllBytes(path) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static void RestoreOrDelete(string path, byte[]? backup)
+    {
+        try
+        {
+            if (backup is null)
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+
+                return;
+            }
+
+            File.WriteAllBytes(path, backup);
+        }
+        catch (Exception)
+        {
+            // 自检收尾失败不值得把进程弄崩
         }
     }
 

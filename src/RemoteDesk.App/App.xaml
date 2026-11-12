@@ -47,7 +47,7 @@
         <Style TargetType="TextBox">
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Padding" Value="8,3" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
             <Setter Property="Background" Value="{StaticResource CardBrush}" />
@@ -82,7 +82,7 @@
         <Style TargetType="PasswordBox">
             <Setter Property="FontFamily" Value="Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Padding" Value="8,3" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
             <Setter Property="Background" Value="{StaticResource CardBrush}" />
@@ -115,7 +115,7 @@
         <Style TargetType="ComboBox">
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="Padding" Value="8,2" />
             <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
             <Setter Property="Background" Value="{StaticResource CardBrush}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -125,7 +125,7 @@
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-            <Setter Property="Margin" Value="0,5" />
+            <Setter Property="Margin" Value="0,3" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
 
@@ -135,7 +135,7 @@
             <Setter Property="Foreground" Value="White" />
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Padding" Value="16,7" />
+            <Setter Property="Padding" Value="14,4" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -169,7 +169,7 @@
             <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Padding" Value="14,7" />
+            <Setter Property="Padding" Value="12,4" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -207,7 +207,7 @@
             <Setter Property="Foreground" Value="#E8EAED" />
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="Padding" Value="10,3" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -280,7 +280,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
-                        <Border x:Name="Bd" Background="Transparent" Padding="14,7" Margin="0,0,4,0"
+                        <Border x:Name="Bd" Background="Transparent" Padding="12,4" Margin="0,0,4,0"
                                 BorderThickness="0,0,0,2" BorderBrush="Transparent">
                             <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
                         </Border>
@@ -392,7 +392,7 @@
             <Setter Property="BorderBrush" Value="{StaticResource SidebarLineBrush}" />
             <Setter Property="CaretBrush" Value="{StaticResource SidebarTextBrush}" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="Padding" Value="8,2" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -418,7 +418,7 @@
             <Setter Property="Foreground" Value="#C9D1DE" />
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="Padding" Value="10,3" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>

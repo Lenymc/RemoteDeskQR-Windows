@@ -48,9 +48,19 @@ public partial class MainWindow : Window
         SidebarColumn.Width = new GridLength(
             Math.Clamp(_uiState.SidebarWidth, SidebarColumn.MinWidth, SidebarColumn.MaxWidth));
 
-        // 气泡贴在内容区右缘，内容区尺寸或窗口位置一变就得重新贴
+        // 气泡贴在内容区右缘，内容区尺寸或窗口位置一变就得重新贴；
+        // 顺手把新的窗口矩形攒下来，等用户停手 0.8 秒再落盘（拖动过程中会连续触发）。
         ContentHost.SizeChanged += (_, _) => RepositionBubble();
-        LocationChanged += (_, _) => RepositionBubble();
+        SizeChanged += (_, _) =>
+        {
+            RepositionBubble();
+            ScheduleGeometrySave();
+        };
+        LocationChanged += (_, _) =>
+        {
+            RepositionBubble();
+            ScheduleGeometrySave();
+        };
 
         // 最小化时气泡跟窗口一起收起来；从任务栏还原后如果还在最大化/全屏，要重新贴回去
         StateChanged += (_, _) =>
@@ -80,6 +90,123 @@ public partial class MainWindow : Window
             _uiState.Save();
         }
     }
+
+    // ================= 窗口位置 / 尺寸记忆 =================
+    // 记在 ui.json 里，关掉再开回到原来的位置和大小。
+    // 只记「还原态」矩形：最大化时 Left/Top/Width/Height 是被撑满后的值，
+    // 存 RestoreBounds 才是用户心里那个「原来的窗口」。
+
+    private DispatcherTimer? _geometrySaveTimer;
+
+    /// <summary>
+    /// 还上次关闭时的窗口矩形。显示器换了、分辨率改了、副屏拔了都可能让旧坐标落在屏幕外，
+    /// 所以先夹回当前虚拟屏幕，并保证标题栏留一截能点到——否则窗口看着像没启动。
+    /// </summary>
+    private void RestoreWindowGeometry()
+    {
+        if (SuppressConfigSave)
+        {
+            return;
+        }
+
+        if (_uiState.WindowWidth is not > 0 || _uiState.WindowHeight is not > 0)
+        {
+            return;
+        }
+
+        var area = new Rect(
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth,
+            SystemParameters.VirtualScreenHeight);
+
+        if (area.Width < 1 || area.Height < 1)
+        {
+            return;
+        }
+
+        var width = Math.Min(Math.Max(_uiState.WindowWidth.Value, MinWidth), area.Width);
+        var height = Math.Min(Math.Max(_uiState.WindowHeight.Value, MinHeight), area.Height);
+        var left = _uiState.WindowLeft ?? (area.Left + ((area.Width - width) / 2));
+        var top = _uiState.WindowTop ?? (area.Top + ((area.Height - height) / 2));
+
+        // 窗口允许伸出屏幕（多屏/半屏幕拖出去很正常），但至少留 160px 宽、80px 高的标题栏在屏幕内
+        const double keepWidth = 160;
+        const double keepHeight = 80;
+        left = Math.Clamp(left, area.Left - width + keepWidth, area.Right - keepWidth);
+        top = Math.Clamp(top, area.Top, Math.Max(area.Top, area.Bottom - keepHeight));
+
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = width;
+        Height = height;
+        Left = left;
+        Top = top;
+
+        if (_uiState.WindowMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    /// <summary>停手 0.8 秒后把窗口矩形写进 ui.json，避免拖动/缩放过程中每个像素都落一次盘。</summary>
+    private void ScheduleGeometrySave()
+    {
+        if (SuppressConfigSave || _fullscreen)
+        {
+            return;
+        }
+
+        if (_geometrySaveTimer is null)
+        {
+            _geometrySaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+            _geometrySaveTimer.Tick += (_, _) =>
+            {
+                _geometrySaveTimer.Stop();
+                CaptureWindowGeometry();
+            };
+        }
+
+        _geometrySaveTimer.Stop();
+        _geometrySaveTimer.Start();
+    }
+
+    /// <summary>把当前窗口矩形记到内存状态并落盘。</summary>
+    private void CaptureWindowGeometry()
+    {
+        if (SuppressConfigSave || _fullscreen)
+        {
+            return;
+        }
+
+        var maximized = WindowState == WindowState.Maximized;
+        var collapsed = maximized || WindowState == WindowState.Minimized;
+
+        // 最大化/最小化时 Left/Top 是被撑满或 -32000，只有 RestoreBounds 是还原态矩形
+        var rect = collapsed ? RestoreBounds : new Rect(Left, Top, Width, Height);
+
+        if (!IsUsableGeometry(rect))
+        {
+            rect = new Rect(Left, Top, Width, Height);
+        }
+
+        if (!IsUsableGeometry(rect))
+        {
+            return;
+        }
+
+        _uiState.WindowLeft = rect.Left;
+        _uiState.WindowTop = rect.Top;
+        _uiState.WindowWidth = rect.Width;
+        _uiState.WindowHeight = rect.Height;
+        _uiState.WindowMaximized = maximized;
+        _uiState.Save();
+    }
+
+    private static bool IsUsableGeometry(Rect rect) =>
+        rect.Width > 0 && rect.Height > 0
+        && !double.IsNaN(rect.Left) && !double.IsNaN(rect.Top)
+        && !double.IsNaN(rect.Width) && !double.IsNaN(rect.Height)
+        && !double.IsInfinity(rect.Left) && !double.IsInfinity(rect.Top);
 
     // ================= 最大化布局 / 全屏 =================
     // 最大化布局：侧栏、状态栏、标签栏统统隐藏，只留窗口标题栏和整块远端画面。
@@ -123,6 +250,9 @@ public partial class MainWindow : Window
             _vm.Log(TunnelLogLevel.Warning,
                 "无法注册退出全屏热键 Ctrl+Alt+Break（可能被其他程序占用），全屏时请用 Esc 退出。");
         }
+
+        // 放在这里还原：已经过了 XAML 的 CenterScreen，又还没画出第一帧，不会看到窗口跳一下
+        RestoreWindowGeometry();
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -523,8 +653,6 @@ public partial class MainWindow : Window
 
     internal bool BubblePanelOpen => _bubble?.PanelOpen == true;
 
-    internal string BubbleLatencyText => _bubble?.LatencyLabel ?? string.Empty;
-
     internal double ContentWidth => ContentColumn.ActualWidth;
 
     // ================= 自检：真实鼠标拖动分隔条 =================
@@ -737,8 +865,8 @@ public partial class MainWindow : Window
 
         var container = new Border
         {
-            Padding = new Thickness(14, 7, 12, 7),
-            Margin = new Thickness(0, 3, 2, 0),
+            Padding = new Thickness(12, 4, 10, 4),
+            Margin = new Thickness(0, 2, 2, 0),
             CornerRadius = new CornerRadius(6, 6, 0, 0),
             BorderThickness = new Thickness(0, 0, 0, 2),
             BorderBrush = Brushes.Transparent,
@@ -1521,6 +1649,10 @@ public partial class MainWindow : Window
     {
         SaveQuietly();
 
+        // 关窗时窗口可能正好在最大化/最小化状态，这里走 RestoreBounds 那条路记还原态矩形
+        CaptureWindowGeometry();
+        _geometrySaveTimer?.Stop();
+
         if (!SuppressConfigSave && SidebarColumn.ActualWidth > 0)
         {
             _uiState.SidebarWidth = SidebarColumn.ActualWidth;
@@ -1548,6 +1680,25 @@ public partial class MainWindow : Window
 
     /// <summary>自检模式下不落盘，避免把测试连接写进用户配置。</summary>
     internal bool SuppressConfigSave { get; set; }
+
+    /// <summary>自检用：当前窗口矩形（DIP）。</summary>
+    internal (double Left, double Top, double Width, double Height, bool Maximized) WindowGeometry =>
+        (Left, Top, Width, Height, WindowState == WindowState.Maximized);
+
+    /// <summary>自检用：把窗口摆到指定矩形，模拟用户拖动/缩放窗口。</summary>
+    internal void SetWindowGeometryForTest(double left, double top, double width, double height)
+    {
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        WindowState = WindowState.Normal;
+        Left = left;
+        Top = top;
+        Width = width;
+        Height = height;
+        UpdateLayout();
+    }
+
+    /// <summary>自检用：不等防抖计时器，直接走一次落盘。</summary>
+    internal void CaptureWindowGeometryForTest() => CaptureWindowGeometry();
 
     internal async Task<string> TestConnectAsync(ConnectionProfile profile)
     {

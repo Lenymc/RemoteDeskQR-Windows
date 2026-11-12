@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace RemoteDesk.App;
 
 /// <summary>
-/// 界面状态（目前只有侧栏宽度）。与连接配置分开存，避免把纯外观偏好混进 profiles.json。
+/// 界面状态：侧栏宽度、悬浮气泡位置/透明度、主窗口位置与尺寸。
+/// 与连接配置分开存，避免把纯外观偏好混进 profiles.json。
 /// 文件：%APPDATA%\RemoteDesk\ui.json。读写失败一律静默降级，不影响启动。
 /// </summary>
 internal sealed class UiState
@@ -21,6 +22,22 @@ internal sealed class UiState
 
     /// <summary>气泡不透明度（0.2 ~ 1.0），在气泡面板里可调。</summary>
     public double BubbleOpacity { get; set; } = 0.5;
+
+    // ---- 主窗口位置与尺寸 ----
+    // 全部可空：老版本的 ui.json 里没有这几个字段，反序列化后就是 null，
+    // 这时应当沿用 XAML 里的默认尺寸 + CenterScreen，而不是被 0 拽到左上角。
+    // 存的永远是「还原态」矩形（最大化时存 RestoreBounds），这样下次最大化/还原都还对得上。
+
+    public double? WindowLeft { get; set; }
+
+    public double? WindowTop { get; set; }
+
+    public double? WindowWidth { get; set; }
+
+    public double? WindowHeight { get; set; }
+
+    /// <summary>关闭时窗口是不是处于系统最大化（不是程序自己的「最大化布局」）。</summary>
+    public bool WindowMaximized { get; set; }
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),

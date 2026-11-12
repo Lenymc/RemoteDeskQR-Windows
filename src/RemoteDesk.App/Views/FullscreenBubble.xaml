@@ -134,7 +134,8 @@
     </Window.Resources>
 
     <Grid x:Name="Root">
-        <!-- 气泡本体 / 展开成胶囊显示延迟 -->
+        <!-- 气泡本体：贴边的小半圆，里面一颗静止圆点，只是「这里可以点」的把手。
+             原来还会每 10 秒展开成胶囊刷一次延迟，太干扰视线，已去掉。 -->
         <Border x:Name="Bubble" Height="30" HorizontalAlignment="Left" VerticalAlignment="Center"
                 CornerRadius="15" Background="#8010171F" BorderBrush="#59FFFFFF" BorderThickness="1"
                 Margin="0,0,-15,0"
@@ -142,18 +143,8 @@
                 MouseLeftButtonUp="OnBubbleMouseUp"
                 Cursor="SizeAll" ToolTip="拖动可移动；单击打开显示设置">
             <Grid>
-                <!-- 收起态：可见那一半里的一颗延时质量点 -->
-                <Ellipse x:Name="QualityDot" Width="5" Height="5" Fill="#C6CEDA"
+                <Ellipse x:Name="QualityDot" Width="6" Height="6" Fill="#C6CEDA"
                          HorizontalAlignment="Left" Margin="5,0,0,0" VerticalAlignment="Center" />
-
-                <!-- 展开态：色点 + 延时文字。Margin 用代码按贴左/贴右补偿被裁掉的那一半 -->
-                <StackPanel x:Name="PillContent" Orientation="Horizontal" Visibility="Collapsed"
-                            HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,30,0">
-                    <Ellipse x:Name="PillDot" Width="5" Height="5" Fill="#7A8494"
-                             VerticalAlignment="Center" Margin="0,0,5,0" />
-                    <TextBlock x:Name="LatencyText" Text="—" FontSize="10.5" Foreground="#F2F4F7"
-                               VerticalAlignment="Center" />
-                </StackPanel>
             </Grid>
         </Border>
 

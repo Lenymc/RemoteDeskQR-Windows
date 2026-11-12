@@ -8,8 +8,9 @@ using System.Windows.Threading;
 namespace RemoteDesk.App.Views;
 
 /// <summary>
-/// 全屏时贴在屏幕右边的那颗半透明气泡：默认只是一颗带延时质量点的小半圆，
-/// 每 10 秒展开成胶囊显示一次连接延迟，单击弹出显示设置面板，拖动可以换位置。
+/// 全屏/最大化时贴在屏幕边上的那颗半透明小气泡：一颗静止的半圆，
+/// 单击弹出显示设置面板，拖动可以换位置。
+/// 以前每 10 秒展开成胶囊刷一次延迟，太干扰视线，已去掉——延迟只在面板打开时测一次。
 ///
 /// 为什么是一个独立窗口而不是主窗口里的元素：主窗口里内嵌的 RDP 控件是 HwndHost
 /// 子窗口，会把同一窗口里的所有 WPF 内容盖住（空域问题）；独立顶层窗口才画得出来。
@@ -21,22 +22,13 @@ public partial class FullscreenBubble : Window
 
     private const double Radius = Diameter / 2;
 
-    /// <summary>展开成胶囊时的宽度（可见部分，不含被屏幕边缘裁掉的半径）。</summary>
-    private const double PillWidth = 82;
-
-    private const double PillHeight = 26;
-
     /// <summary>收起时窗口宽度 = 半径，形状再向右多伸出半径，正好被窗口边缘裁成半圆。</summary>
     private const double BubbleWidth = Radius;
-
-    private readonly DispatcherTimer _latencyTimer = new() { Interval = TimeSpan.FromSeconds(10) };
-    private readonly DispatcherTimer _shrinkTimer = new() { Interval = TimeSpan.FromSeconds(4) };
 
     private Rect _screen = new(0, 0, 1920, 1080);
     private bool _onRight = true;
     private double _topRatio = 0.5;
 
-    private bool _pill;
     private bool _dragging;
     private bool _moved;
     private Point _dragOrigin;
@@ -48,12 +40,9 @@ public partial class FullscreenBubble : Window
     public FullscreenBubble()
     {
         InitializeComponent();
-
-        _latencyTimer.Tick += async (_, _) => await RefreshLatencyAsync(showPill: true);
-        _shrinkTimer.Tick += (_, _) => ShowPill(false);
     }
 
-    /// <summary>测一次延迟，返回毫秒；拿不到返回 null（没连会话、探测失败）。</summary>
+    /// <summary>测一次延迟，返回毫秒；拿不到返回 null（没连会话、探测失败）。只在面板打开时用。</summary>
     public Func<Task<int?>>? LatencyProbe { get; set; }
 
     public event EventHandler? ExitModeRequested;
@@ -75,10 +64,6 @@ public partial class FullscreenBubble : Window
 
     public bool PanelOpen => PanelHost.IsOpen;
 
-    public bool PillShowing => _pill;
-
-    public string LatencyLabel => LatencyText.Text;
-
     // ================= 定位与形状 =================
 
     /// <summary>贴到给定屏幕区域（DIP 坐标）的右缘，竖直位置按比例还原。</summary>
@@ -92,13 +77,13 @@ public partial class FullscreenBubble : Window
 
     private void Reposition()
     {
-        Width = _pill ? PillWidth : BubbleWidth;
-        Height = _pill ? PillHeight : Diameter;
+        Width = BubbleWidth;
+        Height = Diameter;
 
         // 形状本身比窗口宽一个半径，多出来的那一截伸出窗口、被边缘裁掉，
-        // 于是看着就是一个贴着屏幕边的半圆（或半胶囊）。
+        // 于是看着就是一个贴着屏幕边的半圆。
         Bubble.Width = Width + Radius;
-        Bubble.Height = _pill ? PillHeight : Diameter;
+        Bubble.Height = Diameter;
 
         var centerY = _screen.Top + _topRatio * _screen.Height;
         Top = Math.Clamp(centerY - Height / 2, _screen.Top, Math.Max(_screen.Top, _screen.Bottom - Height));
@@ -115,9 +100,6 @@ public partial class FullscreenBubble : Window
     {
         Bubble.Margin = _onRight ? new Thickness(0, 0, -Radius, 0) : new Thickness(-Radius, 0, 0, 0);
         Bubble.HorizontalAlignment = _onRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        PillContent.Margin = _onRight
-            ? new Thickness(0, 0, Radius, 0)
-            : new Thickness(Radius, 0, 0, 0);
         QualityDot.HorizontalAlignment = _onRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
 
         // 质量点始终落在「露在外面那一半」的中间
@@ -139,16 +121,11 @@ public partial class FullscreenBubble : Window
             Show();
         }
 
-        _latencyTimer.Start();
-        _ = RefreshLatencyAsync(showPill: true);
     }
 
     public void HideBubble()
     {
-        _latencyTimer.Stop();
-        _shrinkTimer.Stop();
         PanelHost.IsOpen = false;
-        ShowPill(false);
 
         if (IsVisible)
         {
@@ -158,25 +135,10 @@ public partial class FullscreenBubble : Window
 
     // ================= 延迟 =================
 
-    private void ShowPill(bool on)
-    {
-        _pill = on;
-        _shrinkTimer.Stop();
-
-        QualityDot.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        PillContent.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        Bubble.Height = on ? PillHeight : Diameter;
-        Bubble.CornerRadius = new CornerRadius(on ? PillHeight / 2 : Radius);
-
-        Reposition();
-
-        if (on)
-        {
-            _shrinkTimer.Start();
-        }
-    }
-
-    public async Task RefreshLatencyAsync(bool showPill)
+    /// <summary>
+    /// 只在打开设置面板时测一次：不弹胶囊、不占画面，纯粹给面板上那行小字用。
+    /// </summary>
+    private async Task RefreshLatencyAsync()
     {
         if (LatencyProbe is null)
         {
@@ -194,38 +156,12 @@ public partial class FullscreenBubble : Window
         }
 
         ApplyLatency(ms);
-
-        // 测不到（没连会话 / 探测失败）就别展开成胶囊，安安静静躺着，免得每 10 秒弹一次空值
-        if (showPill && ms is not null)
-        {
-            ShowPill(true);
-        }
     }
 
     public void ApplyLatency(int? ms)
     {
         _latencyMs = ms;
-
-        var color = ms switch
-        {
-            null => Color.FromRgb(0xC6, 0xCE, 0xDA),
-            < 60 => Color.FromRgb(0x22, 0xC5, 0x5E),
-            < 120 => Color.FromRgb(0xF5, 0x9E, 0x0B),
-            _ => Color.FromRgb(0xEF, 0x44, 0x44)
-        };
-
-        var brush = new SolidColorBrush(color);
-        QualityDot.Fill = brush;
-        PillDot.Fill = brush;
-
-        var text = ms is { } v ? $"{v} ms" : "— ";
-        LatencyText.Text = text;
         PanelLatency.Text = ms is { } p ? $"延时 {p} ms" : "延时 —";
-
-        var tip = ms is { } q
-            ? $"延时 {q} ms（每 10 秒刷新）\n拖动可移动，单击打开显示设置"
-            : "暂无会话/探测失败\n拖动可移动，单击打开显示设置";
-        Bubble.ToolTip = tip;
     }
 
     public int? LatencyMs => _latencyMs;
@@ -319,6 +255,9 @@ public partial class FullscreenBubble : Window
         PanelHost.VerticalOffset = 0;
         PanelLatency.Text = _latencyMs is { } ms ? $"延时 {ms} ms" : "延时 —";
         PanelHost.IsOpen = true;
+
+        // 面板里那行延迟按需测一次就够，不再挂 10 秒定时器
+        _ = RefreshLatencyAsync();
     }
 
     public void ClosePanel() => PanelHost.IsOpen = false;
@@ -356,7 +295,7 @@ public partial class FullscreenBubble : Window
 
     /// <summary>
     /// 用 Background 的 alpha 调透明度，而不是设 Window/Border 的 Opacity：
-    /// 整块 Opacity 会把里面的文字一起变淡，低透明度下延迟数字就看不清了。
+    /// 整块 Opacity 会把面板/圆点一起压暗，只改表面画刷的 alpha 才能做到「背景更透、内容还清楚」。
     /// </summary>
     public void SetOpacity(double opacity)
     {
@@ -430,8 +369,6 @@ public partial class FullscreenBubble : Window
     }
 
     // ================= 自检钩子 =================
-
-    internal void ShowPillForTest(bool on) => ShowPill(on);
 
     internal void TogglePanelForTest() => TogglePanel();
 
