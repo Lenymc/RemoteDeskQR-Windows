@@ -27,8 +27,6 @@ public sealed class RdpActiveXHost : AxHost
     /// <summary>version 10（Win10 早期 / Server 2016）。</summary>
     public const string ClsidV10 = "{301B94BA-5D25-4A12-BFFE-3B6E7A616585}";
 
-    private static readonly string[] Candidates = { ClsidV12, ClsidV11, ClsidV10 };
-
     private RdpActiveXHost(string clsid) : base(clsid) => Clsid = clsid;
 
     public string Clsid { get; }
@@ -40,45 +38,18 @@ public sealed class RdpActiveXHost : AxHost
     public bool IsReady => IsHandleCreated && GetOcx() is not null;
 
     /// <summary>
-    /// 从新到旧挑一个「本机注册过」的版本实例化。
+    /// 挑一个本机「真的能实例化」的版本。
     ///
-    /// 只查注册表判断 CLSID 是否存在，不激活控件——激活要等到挂进窗口之后。
-    /// Windows 只保证「某个版本存在」，不同系统上可能是 10/11/12 之一。
+    /// 不能只看注册表：HKCR\CLSID 里有键，不代表 mstscax.dll 的类工厂支持它。
+    /// 系统升级残留 / 精简镜像 / 第三方 RDP 客户端覆盖注册，都可能出现「v12 键还在，
+    /// 但 DLL 是旧版」，真正 CoCreateInstance 时返回 0x80040111 CLASS_E_CLASSNOTAVAILABLE。
+    /// 由于 AxHost 要挂进窗口后才激活，那时再失败就来不及回退了，所以在这里先探测。
+    ///
+    /// 详见 <see cref="RdpControlProbe"/>。
     /// </summary>
     public static RdpActiveXHost Create()
     {
-        foreach (var clsid in Candidates)
-        {
-            if (!IsRegistered(clsid))
-            {
-                continue;
-            }
-
-            try
-            {
-                return new RdpActiveXHost(clsid);
-            }
-            catch (Exception)
-            {
-                // 注册表里有但实例化不了，继续试更老的版本
-            }
-        }
-
-        throw new InvalidOperationException(
-            "无法加载远程桌面控件（mstscax.dll）。该组件随 Windows 自带，"
-            + "若系统被精简过（如部分 LTSC/PE 镜像）可能缺失，此时请改用「系统 mstsc 打开」。");
-    }
-
-    /// <summary>CLSID 是否已注册（等价于「mstscax.dll 里有没有这个控件」）。</summary>
-    private static bool IsRegistered(string clsid)
-    {
-        try
-        {
-            return Type.GetTypeFromCLSID(new Guid(clsid), throwOnError: false) is not null;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        var clsid = RdpControlProbe.RequireClsid();
+        return new RdpActiveXHost(clsid);
     }
 }

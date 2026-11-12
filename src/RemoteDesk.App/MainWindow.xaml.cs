@@ -10,6 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using RemoteDesk.App.Interop;
 using RemoteDesk.App.Sessions;
 using RemoteDesk.App.ViewModels;
 using RemoteDesk.App.Views;
@@ -2548,8 +2549,30 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            // 控件不可用 / COM 激活失败时，给出可操作的中文提示 + 一键降级到系统 mstsc；
+            // 完整诊断（含每个 CLSID 的 HRESULT、DLL 位数）写进日志并挂在提示文字的 ToolTip 上。
+            var report = ex is RdpControlUnavailableException unavailable
+                ? unavailable.Report
+                : ex.ToString();
+
             _vm.Log(TunnelLogLevel.Error, $"连接失败：{ex.Message}");
-            view.ShowFailure(ex.Message);
+            if (ex is RdpControlUnavailableException)
+            {
+                _vm.Log(TunnelLogLevel.Error, report);
+            }
+
+            var friendly = ex switch
+            {
+                RdpControlUnavailableException =>
+                    "本机无法加载内嵌的远程桌面控件：已尝试所有已注册版本，均未成功。\n"
+                    + "可点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效。",
+                COMException =>
+                    "本机内嵌远程桌面控件激活失败（COM 类工厂不可用）。\n"
+                    + "可点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效。",
+                _ => ex.Message
+            };
+
+            view.ShowFailure(friendly, report);
             profile.IsRunning = false;
             Activate(profile);
         }
@@ -2565,6 +2588,7 @@ public partial class MainWindow : Window
         var view = new SessionTabView();
         view.CloseRequested += async (_, _) => await CloseSessionAsync(profile);
         view.ReconnectRequested += async (_, _) => await ReconnectAsync(profile);
+        view.OpenExternalRequested += async (_, _) => await OpenExternalAsync(profile);
 
         _sessionViews[profile] = view;
         ContentHost.Children.Add(view);
@@ -2996,11 +3020,18 @@ public partial class MainWindow : Window
 
     private async void OnOpenExternalRequested(object? sender, EventArgs e)
     {
-        if (_vm.SelectedProfile is not { } profile)
+        if (_vm.SelectedProfile is { } profile)
         {
-            return;
+            await OpenExternalAsync(profile);
         }
+    }
 
+    /// <summary>
+    /// 用系统 mstsc 连接指定主机（同一套本地隧道）。配置页的「系统 mstsc 打开」按钮
+    /// 与会话页失败覆盖层的降级按钮共用这条路径。
+    /// </summary>
+    private async Task OpenExternalAsync(ConnectionProfile profile)
+    {
         var error = ValidateProfile(profile);
         if (error is not null)
         {

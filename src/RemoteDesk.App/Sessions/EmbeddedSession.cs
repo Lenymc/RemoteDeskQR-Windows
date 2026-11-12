@@ -70,12 +70,27 @@ public sealed class EmbeddedSession : IAsyncDisposable
     /// </summary>
     public static EmbeddedSession Create(ConnectionProfile profile, Action<TunnelLogLevel, string> log)
     {
-        var connector = ProxyConnectorFactory.Create(profile.Proxy);
-        var tunnel = TunnelServer.Start(connector, profile.Host, profile.Port, 0,
-            profile.EffectiveLoopbackAddress);
-        tunnel.Log += (_, e) => log(e.Level, e.Message);
-
+        // 先确认本机有可用的内嵌控件，再启动隧道。
+        // AxHost 是在挂进窗口、创建句柄时才真正 CoCreateInstance，等那时候失败就来不及
+        // 回退到旧版本了；而且探测失败时也不该留下一个已经监听的本地隧道。
         var host = RdpActiveXHost.Create();
+        log(TunnelLogLevel.Info,
+            $"内嵌 RDP 控件：{RdpControlProbe.SelectedClsid}（已通过实际激活探测）");
+
+        TunnelServer tunnel;
+        try
+        {
+            var connector = ProxyConnectorFactory.Create(profile.Proxy);
+            tunnel = TunnelServer.Start(connector, profile.Host, profile.Port, 0,
+                profile.EffectiveLoopbackAddress);
+        }
+        catch
+        {
+            host.Dispose();
+            throw;
+        }
+
+        tunnel.Log += (_, e) => log(e.Level, e.Message);
         return new EmbeddedSession(profile, host, tunnel, log);
     }
 

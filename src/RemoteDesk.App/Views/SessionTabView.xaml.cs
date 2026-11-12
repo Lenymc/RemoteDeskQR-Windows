@@ -57,6 +57,9 @@ public partial class SessionTabView : UserControl
     /// <summary>请求重新连接。</summary>
     public event EventHandler? ReconnectRequested;
 
+    /// <summary>内嵌控件不可用时，请求改用系统自带 mstsc 打开同一条连接。</summary>
+    public event EventHandler? OpenExternalRequested;
+
     public void Attach(EmbeddedSession session)
     {
         _session = session;
@@ -131,12 +134,18 @@ public partial class SessionTabView : UserControl
         return timer;
     }
 
-    /// <summary>连接阶段抛出的异常（隧道打不通、控件不可用等）。</summary>
-    public void ShowFailure(string message)
+    /// <summary>
+    /// 连接阶段抛出的异常（隧道打不通、控件不可用等）。
+    /// <paramref name="diagnostics"/> 是完整错误/探测报告，放在提示文字的 ToolTip 里，
+    /// 避免把 COM HRESULT 或几十行诊断直接糊在界面上。
+    /// </summary>
+    public void ShowFailure(string message, string? diagnostics = null)
     {
         OverlayTitle.Text = "连接失败";
         OverlayDetail.Text = message;
+        OverlayDetail.ToolTip = string.IsNullOrWhiteSpace(diagnostics) ? null : diagnostics;
         OverlayReconnectButton.Visibility = Visibility.Visible;
+        OverlayExternalButton.Visibility = Visibility.Visible;
         StatusText = "连接失败";
         StatusBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
         FormsHost.Visibility = Visibility.Collapsed;
@@ -198,6 +207,7 @@ public partial class SessionTabView : UserControl
                 OverlayTitle.Text = "会话已断开";
                 OverlayDetail.Text = "远端可能已注销、锁屏超时，或网络/代理链路中断。";
                 OverlayReconnectButton.Visibility = Visibility.Visible;
+                OverlayExternalButton.Visibility = Visibility.Collapsed;
                 FormsHost.Visibility = Visibility.Collapsed;
                 Overlay.Visibility = Visibility.Visible;
                 break;
@@ -205,6 +215,10 @@ public partial class SessionTabView : UserControl
             case RemoteSessionState.Failed:
                 StatusText = "连接失败";
                 StatusBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+                OverlayTitle.Text = "连接失败";
+                OverlayDetail.Text = session.StatusText;
+                OverlayReconnectButton.Visibility = Visibility.Visible;
+                OverlayExternalButton.Visibility = Visibility.Visible;
                 FormsHost.Visibility = Visibility.Collapsed;
                 Overlay.Visibility = Visibility.Visible;
                 break;
@@ -227,4 +241,7 @@ public partial class SessionTabView : UserControl
 
     private void OnReconnectClick(object sender, RoutedEventArgs e)
         => ReconnectRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnExternalClick(object sender, RoutedEventArgs e)
+        => OpenExternalRequested?.Invoke(this, EventArgs.Empty);
 }

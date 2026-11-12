@@ -61,6 +61,36 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关：RemoteDeskQR.exe --rdp-probe <报告路径>
+        // 不建窗口，只探测本机内嵌 RDP 控件各版本的可用性。
+        // 换一台电脑出现「ClassFactory 无法供应请求的类 (0x80040111)」时，
+        // 用它导出报告即可定位是哪个 CLSID / 哪一份 mstscax.dll 出了问题。
+        var probeIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--rdp-probe", StringComparison.OrdinalIgnoreCase));
+        if (probeIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var probeReportPath = probeIdx + 1 < e.Args.Length
+                ? e.Args[probeIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-rdp-probe.txt");
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    TryWrite(probeReportPath, Interop.RdpControlProbe.Report);
+                }
+                catch (Exception ex)
+                {
+                    TryWrite(probeReportPath, $"PROBE_FAILED\n{ex}");
+                }
+
+                Shutdown(0);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证侧栏分隔条真的拖得动：
         //   RemoteDeskQR.exe --ui-drag <报告路径> [位移像素]
         var dragIdx = Array.FindIndex(e.Args, a =>

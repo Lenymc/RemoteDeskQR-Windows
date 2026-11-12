@@ -20,6 +20,10 @@
                     <Button x:Name="OverlayReconnectButton" Content="重新连接"
                             Style="{StaticResource DarkPrimaryButton}" Click="OnReconnectClick"
                             Margin="0,0,8,0" Visibility="Collapsed" />
+                    <Button x:Name="OverlayExternalButton" Content="用系统远程桌面打开"
+                            Style="{StaticResource DarkPrimaryButton}" Click="OnExternalClick"
+                            Margin="0,0,8,0" Visibility="Collapsed"
+                            ToolTip="内嵌控件不可用时，改用系统自带 mstsc 连接同一台主机（代理隧道照常生效）" />
                     <Button Content="关闭此标签页" Style="{StaticResource DarkToolButton}"
                             Click="OnDisconnectClick" />
                 </StackPanel>
