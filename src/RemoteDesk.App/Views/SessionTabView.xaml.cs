@@ -225,6 +225,9 @@ public partial class SessionTabView : UserControl
                 StatusBrush = new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
                 OverlayTitle.Text = "连接失败";
                 OverlayDetail.Text = session.StatusText;
+                OverlayDetail.ToolTip = string.IsNullOrWhiteSpace(session.FailureDiagnostics)
+                    ? null
+                    : session.FailureDiagnostics;
                 OverlayReconnectButton.Visibility = Visibility.Visible;
                 OverlayExternalButton.Visibility = Visibility.Visible;
                 FormsHost.Visibility = Visibility.Collapsed;

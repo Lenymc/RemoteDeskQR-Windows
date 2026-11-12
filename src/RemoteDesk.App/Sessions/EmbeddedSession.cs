@@ -1,3 +1,4 @@
+using System.Text;
 using System.Windows.Threading;
 using RemoteDesk.App.Interop;
 using RemoteDesk.Core.Models;
@@ -31,10 +32,23 @@ public sealed class EmbeddedSession : IAsyncDisposable
     private TunnelServer? _tunnel;
     private bool _wasConnected;
     private bool _connectIssued;
+    private DateTime _connectStartedAt;
+    private int _progressTicks;
+    private bool _slowHintShown;
     private int _resizeFailures;
     private bool _resizeWarned;
     private int _displayWidth;
     private int _displayHeight;
+    private string? _portPath;
+
+    /// <summary>
+    /// 拨号后等待远端响应的上限。控件版本过旧 / 端口没设对 / 链路不通时，
+    /// Connected 会一直是 false；没有这个上限就会永远停在「正在连接…」白屏。
+    /// </summary>
+    internal static int ConnectTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>自检开关：跳过真正的 Connect()，模拟控件激活成功但拨号毫无反应。</summary>
+    internal static bool SimulateNoDial { get; set; }
 
     private EmbeddedSession(ConnectionProfile profile, RdpActiveXHost host, TunnelServer tunnel,
         Action<TunnelLogLevel, string> log)
@@ -62,6 +76,12 @@ public sealed class EmbeddedSession : IAsyncDisposable
 
     public string StatusText { get; private set; } = "正在连接…";
 
+    /// <summary>失败时的完整诊断（控件版本、COM 状态、隧道计数、探测报告），挂在提示文字 ToolTip 上。</summary>
+    public string? FailureDiagnostics { get; private set; }
+
+    /// <summary>实际生效的端口属性路径，用于超时诊断。</summary>
+    public string PortPath => _portPath ?? "(未设置)";
+
     public event EventHandler? StateChanged;
 
     /// <summary>
@@ -75,7 +95,8 @@ public sealed class EmbeddedSession : IAsyncDisposable
         // 回退到旧版本了；而且探测失败时也不该留下一个已经监听的本地隧道。
         var host = RdpActiveXHost.Create();
         log(TunnelLogLevel.Info,
-            $"内嵌 RDP 控件：{RdpControlProbe.SelectedClsid}（已通过实际激活探测）");
+            $"内嵌 RDP 控件：{RdpControlProbe.SelectedClsid} {RdpControlProbe.SelectedLabel}"
+            + "（已通过实际激活探测）");
 
         TunnelServer tunnel;
         try
@@ -138,7 +159,9 @@ public sealed class EmbeddedSession : IAsyncDisposable
         if (!Host.IsReady)
         {
             Fail($"远程桌面控件无法创建窗口（句柄={Host.IsHandleCreated}，"
-                 + $"控件对象={(Host.Ocx is null ? "null" : "ok")}），无法发起连接。");
+                 + $"控件对象={(Host.Ocx is null ? "null" : "ok")}），无法发起连接。\n"
+                 + "请点「用系统远程桌面打开」改用系统自带 mstsc。",
+                 RdpControlProbe.Report);
             return;
         }
 
@@ -167,21 +190,35 @@ public sealed class EmbeddedSession : IAsyncDisposable
         var ocx = Host.Ocx ?? throw new InvalidOperationException("远程桌面控件尚未创建完成。");
         Configure(Profile, _tunnel ?? throw new InvalidOperationException("隧道未就绪。"));
 
-        if (!ComDyn.TryInvoke(ocx, "Connect"))
+        if (SimulateNoDial)
+        {
+            _log(TunnelLogLevel.Warning, "自检：跳过 Connect()，模拟控件拨号后毫无反应。");
+        }
+        else if (!ComDyn.TryInvoke(ocx, "Connect"))
         {
             throw new InvalidOperationException("调用远程桌面控件的 Connect() 失败。");
         }
 
         _connectIssued = true;
+        _connectStartedAt = DateTime.UtcNow;
         _watch.Start();
+        _log(TunnelLogLevel.Info,
+            $"已调用控件 Connect()，等待远端响应（最多 {ConnectTimeoutSeconds} 秒）；{Diagnostics}");
     }
 
     /// <summary>连接阶段就失败了：只改状态，供标签页显示错误。</summary>
-    public void Fail(string message)
+    public void Fail(string message, string? diagnostics = null)
     {
         _watch.Stop();
         State = RemoteSessionState.Failed;
         StatusText = message;
+        FailureDiagnostics = diagnostics;
+
+        if (!string.IsNullOrWhiteSpace(diagnostics))
+        {
+            _log(TunnelLogLevel.Error, $"连接诊断：{diagnostics}");
+        }
+
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -352,9 +389,44 @@ public sealed class EmbeddedSession : IAsyncDisposable
             }
         }
 
-        // 核心连接参数：指向本地隧道，而不是真实主机
-        ComDyn.TrySet(ocx, "Server", tunnel.BindAddress);
-        Set("端口", "AdvancedSettings2.RDPPort", tunnel.LocalPort);
+        // 核心连接参数：指向本地隧道，而不是真实主机。
+        // 这两项写不进去时控件会去连「空地址 / 默认 3389」，表现就是白屏 + 永远
+        // 「正在连接…」；旧实现只把失败丢进内存日志，用户完全看不到。这里必须回读校验。
+        if (!ComDyn.TrySet(ocx, "Server", tunnel.BindAddress))
+        {
+            throw new InvalidOperationException(
+                $"当前系统的远程桌面控件不支持设置 Server，无法指向本地隧道 {LocalEndpoint}。"
+                + "请点「用系统远程桌面打开」改用系统自带 mstsc。");
+        }
+
+        var serverBack = ComDyn.TryGet(ocx, "Server")?.ToString();
+        if (serverBack is not null
+            && !serverBack.Equals(tunnel.BindAddress, StringComparison.OrdinalIgnoreCase))
+        {
+            _log(TunnelLogLevel.Warning,
+                $"控件 Server 回读为 {serverBack}（期望 {tunnel.BindAddress}），可能连错目标。");
+        }
+
+        // RDPPort 在不同版本的控件上挂在不同的 AdvancedSettings 层，逐层试并回读。
+        var (portPath, portVerified) = SetRdpPort(ocx, tunnel.LocalPort);
+        _portPath = portPath;
+
+        if (portPath is null)
+        {
+            throw new InvalidOperationException(
+                $"当前系统的远程桌面控件不支持设置端口（RDPPort），无法指向本地隧道 {LocalEndpoint}。"
+                + "请点「用系统远程桌面打开」改用系统自带 mstsc。");
+        }
+
+        _log(TunnelLogLevel.Info,
+            $"控件已指向 {tunnel.BindAddress}:{tunnel.LocalPort}（{portPath}，"
+            + $"回读{(portVerified ? "一致" : "不一致/不可读")}）");
+
+        if (!portVerified)
+        {
+            _log(TunnelLogLevel.Warning,
+                "端口属性写入后无法回读确认；若连接长时间无响应，请用「用系统远程桌面打开」降级。");
+        }
 
         ComDyn.TrySet(ocx, "UserName", profile.UserName);
         ComDyn.TrySet(ocx, "Domain", profile.Domain);
@@ -431,6 +503,55 @@ public sealed class EmbeddedSession : IAsyncDisposable
             + $"远端分辨率 {displayWidth}×{displayHeight}（跟随控件尺寸）");
     }
 
+    private static readonly string[] RdpPortPaths =
+    {
+        "AdvancedSettings2.RDPPort",
+        "AdvancedSettings.RDPPort",
+        "AdvancedSettings3.RDPPort",
+        "AdvancedSettings4.RDPPort",
+        "AdvancedSettings5.RDPPort",
+        "AdvancedSettings6.RDPPort",
+        "AdvancedSettings7.RDPPort",
+        "AdvancedSettings8.RDPPort",
+        "AdvancedSettings9.RDPPort",
+        "AdvancedSettings10.RDPPort",
+        "RDPPort"
+    };
+
+    /// <summary>
+    /// 把本地隧道端口写进控件并回读确认。返回（生效路径, 回读是否一致）。
+    /// 回读不可用的老控件只记警告、不阻断——它往往写进去了但 IDispatch 读不出来。
+    /// </summary>
+    private static (string? Path, bool Verified) SetRdpPort(object ocx, int port)
+    {
+        string? written = null;
+
+        foreach (var path in RdpPortPaths)
+        {
+            if (!ComDyn.TrySetPath(ocx, path, port))
+            {
+                continue;
+            }
+
+            written ??= path;
+            var read = ComDyn.TryGetPath(ocx, path);
+
+            try
+            {
+                if (read is not null && Convert.ToInt32(read) == port)
+                {
+                    return (path, true);
+                }
+            }
+            catch (Exception)
+            {
+                // 读回的类型不是整数，继续试下一条路径
+            }
+        }
+
+        return (written, false);
+    }
+
     /// <summary>
     /// 内嵌模式直接把握手用的明文密码交给控件（进程内参数，不进命令行也不落磁盘）。
     /// ClearTextPassword 在不同版本挂在不同的 AdvancedSettings 层上，逐层尝试。
@@ -483,7 +604,69 @@ public sealed class EmbeddedSession : IAsyncDisposable
         {
             // 控件的 Connected 掉回 0：会话被断开（对端注销、网络中断、主动 disconnect）
             Transition(RemoteSessionState.Disconnected, "会话已断开");
+            return;
         }
+
+        if (State != RemoteSessionState.Connecting || !_connectIssued)
+        {
+            return;
+        }
+
+        var elapsed = (DateTime.UtcNow - _connectStartedAt).TotalSeconds;
+
+        // 每约 5 秒留一条进度，日志落盘后另一台电脑卡住时可直接取证，不必靠截图猜。
+        if (++_progressTicks % 7 == 0)
+        {
+            _log(TunnelLogLevel.Info, $"等待远端响应 {elapsed:F0}s：{PollDebug}，{Diagnostics}");
+        }
+
+        if (!_slowHintShown && elapsed >= 8)
+        {
+            _slowHintShown = true;
+            StatusText = "正在连接…（等待远端响应）";
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        if (elapsed >= ConnectTimeoutSeconds)
+        {
+            Fail(BuildTimeoutMessage(), BuildTimeoutDiagnostics(elapsed));
+        }
+    }
+
+    /// <summary>超时后给用户的可操作结论：先用隧道计数区分「没拨号」和「握手卡住」。</summary>
+    private string BuildTimeoutMessage()
+    {
+        var conns = _tunnel?.TotalConnections ?? 0;
+        var to = _tunnel?.BytesToTarget ?? 0;
+        var from = _tunnel?.BytesFromTarget ?? 0;
+
+        var detail = conns <= 0
+            ? $"本地隧道 {LocalEndpoint} 没有收到任何连接，说明远程桌面控件根本没有拨号"
+              + "（或拨到了默认 3389）。常见原因是该系统的 RDP 控件版本过旧、端口属性不受支持。"
+            : to <= 0
+                ? $"控件已连上本地隧道（{conns} 个连接）但没有发出数据，RDP 引擎没有启动握手。"
+                : $"控件已发出 {to} 字节，{ConnectTimeoutSeconds} 秒内只收到 {from} 字节，远端未完成握手。";
+
+        return detail + "\n\n请点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效；"
+               + "也可把配置目录 logs 文件夹里的日志发回进一步排查。";
+    }
+
+    private string BuildTimeoutDiagnostics(double elapsed)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"=== 连接超时诊断（已等待 {elapsed:F0}s / 上限 {ConnectTimeoutSeconds}s）===");
+        sb.AppendLine($"时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"目标：{Profile.TargetEndpoint}，本地隧道：{LocalEndpoint}");
+        sb.AppendLine($"控件：{RdpControlProbe.SelectedClsid} {RdpControlProbe.SelectedLabel}");
+        sb.AppendLine($"端口属性：{PortPath}");
+        sb.AppendLine($"句柄：{Host.IsHandleCreated}，COM 对象：{(Host.Ocx is null ? "null" : "ok")}，"
+                      + $"尺寸：{Host.ClientSize.Width}x{Host.ClientSize.Height}");
+        sb.AppendLine(PollDebug);
+        sb.AppendLine(Diagnostics);
+        sb.AppendLine($"Connect 已调用：{_connectIssued}");
+        sb.AppendLine();
+        sb.AppendLine(RdpControlProbe.Report);
+        return sb.ToString();
     }
 
     private bool ReadConnected(object ocx)
@@ -515,12 +698,16 @@ public sealed class EmbeddedSession : IAsyncDisposable
             }
 
             var server = ComDyn.TryGet(ocx, "Server");
-            var port = ComDyn.TryGetPath(ocx, "AdvancedSettings2.RDPPort");
+            var portPath = _portPath ?? "AdvancedSettings2.RDPPort";
+            var port = ComDyn.TryGetPath(ocx, portPath);
             var ctrlW = ComDyn.TryGet(ocx, "DesktopWidth");
             var ctrlH = ComDyn.TryGet(ocx, "DesktopHeight");
-            return $"server={server}, port={port}, tunnelConns={_tunnel?.TotalConnections ?? -1},"
+            return $"clsid={RdpControlProbe.SelectedClsid}, server={server}, port={port}({portPath}),"
+                   + $" tunnelConns={_tunnel?.TotalConnections ?? -1},"
                    + $" bytesTo={_tunnel?.BytesToTarget ?? -1}, bytesFrom={_tunnel?.BytesFromTarget ?? -1},"
-                   + $" display={_displayWidth}x{_displayHeight}, ctrl={ctrlW}x{ctrlH}";
+                   + $" display={_displayWidth}x{_displayHeight}, ctrl={ctrlW}x{ctrlH},"
+                   + $" axHandle={Host.IsHandleCreated},"
+                   + $" axSize={Host.ClientSize.Width}x{Host.ClientSize.Height}";
         }
     }
 

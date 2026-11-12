@@ -20,7 +20,7 @@ internal sealed class RdpControlUnavailableException : InvalidOperationException
     public string Report { get; }
 }
 
-internal sealed record RdpControlProbeResult(string? Clsid, string Report);
+internal sealed record RdpControlProbeResult(string? Clsid, string? Label, string Report);
 
 /// <summary>
 /// 挑选一个「真的能用」的 MsRdpClient CLSID。
@@ -82,6 +82,9 @@ internal static class RdpControlProbe
     /// <summary>当前选中的控件版本，供日志显示；没有可用版本时返回 null。</summary>
     public static string? SelectedClsid => Cached.Value.Clsid;
 
+    /// <summary>选中控件的 ProgID / 标题，超时诊断里用来判断是不是选到了过旧版本。</summary>
+    public static string? SelectedLabel => Cached.Value.Label;
+
     private sealed record Candidate(string Clsid, int Version, string Label, int Order);
 
     private static RdpControlProbeResult Run()
@@ -99,11 +102,12 @@ internal static class RdpControlProbe
         {
             sb.AppendLine("自检：模拟所有 CLSID 均不可用（跳过真实探测），用于验证界面的降级路径。");
             sb.AppendLine("SELECTED=(none)");
-            return new RdpControlProbeResult(null, sb.ToString());
+            return new RdpControlProbeResult(null, null, sb.ToString());
         }
 
         var candidates = BuildPrimaryCandidates();
         string? selected = null;
+        string? selectedLabel = null;
         var tried = 0;
 
         for (var pass = 0; pass < 2 && selected is null; pass++)
@@ -131,6 +135,7 @@ internal static class RdpControlProbe
                 if (hr == 0 && ole)
                 {
                     selected = item.Clsid;
+                    selectedLabel = item.Label;
                     break;
                 }
             }
@@ -139,15 +144,18 @@ internal static class RdpControlProbe
         sb.AppendLine();
         sb.AppendLine(selected is null
             ? "SELECTED=(none)：本机没有任何可实例化的内嵌 RDP 控件，须改用系统 mstsc。"
-            : $"SELECTED={selected}");
+            : $"SELECTED={selected}  {selectedLabel}");
         sb.AppendLine();
         sb.AppendLine("说明：0x80040111 = CLASS_E_CLASSNOTAVAILABLE（注册表里有 CLSID，但 mstscax.dll");
         sb.AppendLine("的类工厂不支持该版本，常见于系统升级残留 / 精简镜像 / 第三方客户端覆盖注册）；");
         sb.AppendLine("0x80040154 = 未注册类；0x8007007E = 找不到指定模块（多为 DLL 位数不匹配）。");
-        sb.AppendLine("程序会自动跳过失败版本；若一个都不可用，请用「用系统远程桌面打开」降级，");
-        sb.AppendLine("或在管理员命令行执行 regsvr32 %WINDIR%\\System32\\mstscax.dll 后重试。");
+        sb.AppendLine("程序会自动跳过失败版本与非 mstscax.dll 控件；若一个都不可用，请用");
+        sb.AppendLine("「用系统远程桌面打开」降级，或在管理员命令行执行");
+        sb.AppendLine("regsvr32 %WINDIR%\\System32\\mstscax.dll 后重试。");
+        sb.AppendLine("若 SELECTED 是 version 10 以下的旧控件，它通常无法连上现代 RDP 服务，");
+        sb.AppendLine("连接超时后同样请改用「用系统远程桌面打开」。");
 
-        return new RdpControlProbeResult(selected, sb.ToString());
+        return new RdpControlProbeResult(selected, selectedLabel, sb.ToString());
     }
 
     /// <summary>硬编码的三代 CLSID + 注册表里所有 MsRdpClient / MsTsc ProgID。</summary>
@@ -254,7 +262,10 @@ internal static class RdpControlProbe
 
     private static List<Candidate> Sort(List<Candidate> source) =>
         source.Where(c => !string.IsNullOrEmpty(c.Clsid))
-              .OrderByDescending(c => c.Version)
+              // version < 10 的老控件（MsTsc.MsTscAx.1 之类）连现代 RDP 服务基本无望，
+              // 即使能实例化也排到最后，只有在没有新版本时才轮到它。
+              .OrderByDescending(c => c.Version >= 10 ? 1 : 0)
+              .ThenByDescending(c => c.Version)
               .ThenBy(c => c.Order)
               .ToList();
 
@@ -278,6 +289,17 @@ internal static class RdpControlProbe
         }
 
         var server = ReadInprocServer(clsid);
+
+        // 只认 Windows 自带 mstscax.dll。能 CoCreateInstance + 支持 IOleObject 的 COM
+        // 控件不一定是 RDP 客户端：第三方客户端也可能注册 MsRdpClient.* ProgID。
+        // 挑中那种控件的表现恰恰是「不报错，但 Connect 之后一直白屏」。
+        if (!server.Contains("mstscax.dll", StringComparison.OrdinalIgnoreCase)
+            || server.Contains("文件缺失", StringComparison.OrdinalIgnoreCase)
+            || server.Contains("无 InprocServer32", StringComparison.OrdinalIgnoreCase))
+        {
+            return (-1, false, $"注册：{server}（非系统 mstscax.dll，跳过）");
+        }
+
         var iid = IidIUnknown;
         IntPtr unknown;
 

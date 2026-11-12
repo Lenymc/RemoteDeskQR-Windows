@@ -120,6 +120,32 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关：RemoteDeskQR.exe --ui-stall <报告路径> [配置名]
+        // 模拟「控件激活成功但拨号后毫无反应」（另一台电脑的白屏），验证超时后
+        // 会给出中文诊断 + 一键降级，而不是永远停在「正在连接…」。
+        var stallIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-stall", StringComparison.OrdinalIgnoreCase));
+        if (stallIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var stallReport = stallIdx + 1 < e.Args.Length
+                ? e.Args[stallIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-stall.txt");
+            var stallProfile = stallIdx + 2 < e.Args.Length
+                ? e.Args[stallIdx + 2]
+                : "UI 自检会话";
+
+            RemoteDesk.App.Sessions.EmbeddedSession.SimulateNoDial = true;
+            RemoteDesk.App.Sessions.EmbeddedSession.ConnectTimeoutSeconds = 4;
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiStallAsync(stallReport, stallProfile);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证侧栏分隔条真的拖得动：
         //   RemoteDeskQR.exe --ui-drag <报告路径> [位移像素]
         var dragIdx = Array.FindIndex(e.Args, a =>
@@ -638,6 +664,83 @@ public partial class App : Application
         finally
         {
             Interop.RdpControlProbe.SimulateAllUnavailable = false;
+        }
+    }
+
+    /// <summary>
+    /// 自检：控件创建成功、Connect 却毫无反应（模拟另一台电脑「不报错但白屏」）。
+    /// 期望超时后显示带诊断的失败页与「用系统远程桌面打开」按钮。
+    /// </summary>
+    private async Task RunUiStallAsync(string reportPath, string profileName)
+    {
+        var report = new StringBuilder();
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false,
+            Topmost = true
+        };
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            var profile = window.FindProfileByName(profileName);
+            if (profile is null)
+            {
+                report.AppendLine($"PROFILE={profileName} NOT_FOUND");
+                report.AppendLine("RESULT=fail");
+                TryWrite(reportPath, report.ToString());
+                window.Close();
+                Shutdown(9);
+                return;
+            }
+
+            report.AppendLine($"PROFILE={profile.DisplayTitle} {profile.TargetEndpoint}");
+            window.ClickHomeCardForTest(profile);
+
+            var visible = false;
+            for (var i = 0; i < 100; i++)
+            {
+                await Task.Delay(250);
+                if (window.FailureFallbackVisibleForTest)
+                {
+                    visible = true;
+                    break;
+                }
+            }
+
+            await Task.Delay(300);
+            var text = window.FailureTextForTest.Replace(Environment.NewLine, " / ");
+            report.AppendLine($"FALLBACK_VISIBLE={visible}");
+            report.AppendLine($"FAILURE_TEXT={text}");
+            report.AppendLine($"SESSION_STATE={window.ActiveSessionState}");
+            report.AppendLine($"SHOT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".failure.png"))}");
+
+            var ok = visible && text.Contains("系统远程桌面");
+            report.AppendLine($"RESULT={(ok ? "ok" : "fail")}");
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(ok ? 0 : 8);
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"RESULT=exception: {ex}");
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(9);
+        }
+        finally
+        {
+            RemoteDesk.App.Sessions.EmbeddedSession.SimulateNoDial = false;
+            RemoteDesk.App.Sessions.EmbeddedSession.ConnectTimeoutSeconds = 30;
         }
     }
 

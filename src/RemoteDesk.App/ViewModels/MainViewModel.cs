@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.IO;
+using System.Text;
 using System.Windows;
 using RemoteDesk.Core;
 using RemoteDesk.Core.Models;
@@ -190,8 +192,17 @@ public sealed class MainViewModel : ObservableObject
         };
     }
 
+    private readonly object _logFileLock = new();
+
+    /// <summary>
+    /// 界面日志只在内存里，另一台电脑出现「白屏 / 一直正在连接」时拿不到证据。
+    /// 这里同步落一份到 %APPDATA%\RemoteDesk\logs\yyyy-MM-dd.log，
+    /// 点状态栏「打开配置目录」即可取回；写失败不影响主流程。
+    /// </summary>
     public void Log(TunnelLogLevel level, string message)
     {
+        var stamp = DateTime.Now;
+
         OnUi(() =>
         {
             Logs.Add(new LogEntry { Level = level, Message = message });
@@ -202,6 +213,25 @@ public sealed class MainViewModel : ObservableObject
 
             StatusText = message;
         });
+
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "RemoteDesk", "logs");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, $"{stamp:yyyy-MM-dd}.log");
+            var line = $"{stamp:HH:mm:ss.fff} [{level}] {message}{Environment.NewLine}";
+
+            lock (_logFileLock)
+            {
+                File.AppendAllText(file, line, Encoding.UTF8);
+            }
+        }
+        catch (Exception)
+        {
+            // 只读目录 / 磁盘满等都不该让连接流程崩掉
+        }
     }
 
     public void ClearLogs() => OnUi(() => Logs.Clear());
