@@ -1,0 +1,252 @@
+using System.Text.Json.Serialization;
+using RemoteDesk.Core.Security;
+
+namespace RemoteDesk.Core.Models;
+
+/// <summary>
+/// 一个远程桌面连接配置：目标主机、凭据、代理、显示与重定向选项。
+/// </summary>
+public sealed class ConnectionProfile : ObservableObject
+{
+    private string _id = Guid.NewGuid().ToString("N");
+    private string _name = "新建连接";
+    private string _host = string.Empty;
+    private int _port = 3389;
+    private string _userName = string.Empty;
+    private string _domain = string.Empty;
+    private string _password = string.Empty;
+    private string _note = string.Empty;
+    private string _loopbackAddress = string.Empty;
+    private bool _savePasswordToCredentialStore;
+    private bool _isRunning;
+    private ProxySettings _proxy = new();
+    private RdpOptions _options = new();
+
+    /// <summary>本连接是否有活动会话。仅用于界面状态点，不参与序列化。</summary>
+    [JsonIgnore]
+    public bool IsRunning
+    {
+        get => _isRunning;
+        set => Set(ref _isRunning, value);
+    }
+
+    public string Id
+    {
+        get => _id;
+        set => Set(ref _id, value);
+    }
+
+    public string Name
+    {
+        get => _name;
+        set
+        {
+            if (Set(ref _name, value ?? string.Empty))
+            {
+                Raise(nameof(DisplayTitle));
+            }
+        }
+    }
+
+    /// <summary>目标主机 IP 或域名（可以是内网地址，由代理去解析）。</summary>
+    public string Host
+    {
+        get => _host;
+        set
+        {
+            if (Set(ref _host, value ?? string.Empty))
+            {
+                Raise(nameof(TargetEndpoint));
+                Raise(nameof(DisplayTitle));
+                Raise(nameof(IsConfigured));
+            }
+        }
+    }
+
+    public int Port
+    {
+        get => _port;
+        set
+        {
+            if (Set(ref _port, Math.Clamp(value, 1, 65535)))
+            {
+                Raise(nameof(TargetEndpoint));
+                Raise(nameof(DisplayTitle));
+            }
+        }
+    }
+
+    public string UserName
+    {
+        get => _userName;
+        set
+        {
+            if (Set(ref _userName, value ?? string.Empty))
+            {
+                Raise(nameof(CredentialUserName));
+            }
+        }
+    }
+
+    public string Domain
+    {
+        get => _domain;
+        set
+        {
+            if (Set(ref _domain, value ?? string.Empty))
+            {
+                Raise(nameof(CredentialUserName));
+            }
+        }
+    }
+
+    /// <summary>明文密码，仅存在于内存。</summary>
+    [JsonIgnore]
+    public string Password
+    {
+        get => _password;
+        set => Set(ref _password, value ?? string.Empty);
+    }
+
+    /// <summary>DPAPI 密文，仅用于落盘。</summary>
+    public string ProtectedPassword
+    {
+        get => DpapiProtector.Protect(_password);
+        set => _password = DpapiProtector.Unprotect(value);
+    }
+
+    public string Note
+    {
+        get => _note;
+        set => Set(ref _note, value ?? string.Empty);
+    }
+
+    /// <summary>
+    /// 本连接专用的回环入口地址（127.0.0.2 ~ 127.0.0.254）。
+    /// 每个连接用不同地址，Windows 凭据管理器里的 TERMSRV/&lt;地址&gt; 条目才能互不覆盖。
+    /// </summary>
+    public string LoopbackAddress
+    {
+        get => _loopbackAddress;
+        set
+        {
+            if (Set(ref _loopbackAddress, value ?? string.Empty))
+            {
+                Raise(nameof(EffectiveLoopbackAddress));
+                Raise(nameof(CredentialTarget));
+            }
+        }
+    }
+
+    /// <summary>实际用于监听与连接的回环地址；未分配时退回 127.0.0.1。</summary>
+    [JsonIgnore]
+    public string EffectiveLoopbackAddress =>
+        string.IsNullOrWhiteSpace(_loopbackAddress) ? "127.0.0.1" : _loopbackAddress;
+
+    /// <summary>该连接在 Windows 凭据管理器中的目标名，例如 TERMSRV/127.0.0.5。</summary>
+    [JsonIgnore]
+    public string CredentialTarget => WindowsCredentialStore.RdpTarget(EffectiveLoopbackAddress);
+
+    /// <summary>
+    /// 是否把密码写入 Windows 凭据管理器，使 mstsc 连接时免去手输密码。
+    /// 注意：凭据一旦写入，任何以当前 Windows 用户身份运行的程序都能读回明文。
+    /// </summary>
+    public bool SavePasswordToCredentialStore
+    {
+        get => _savePasswordToCredentialStore;
+        set
+        {
+            if (Set(ref _savePasswordToCredentialStore, value))
+            {
+                Raise(nameof(CredentialUserName));
+            }
+        }
+    }
+
+    /// <summary>写入凭据时使用的用户名，域账户组合成 DOMAIN\user 形式。</summary>
+    [JsonIgnore]
+    public string CredentialUserName
+    {
+        get
+        {
+            var user = UserName?.Trim() ?? string.Empty;
+            if (user.Length == 0 || user.Contains('\\') || user.Contains('@'))
+            {
+                return user;
+            }
+
+            var domain = Domain?.Trim() ?? string.Empty;
+            return domain.Length == 0 ? user : $"{domain}\\{user}";
+        }
+    }
+
+    public ProxySettings Proxy
+    {
+        get => _proxy;
+        set
+        {
+            if (Set(ref _proxy, value))
+            {
+                Raise(nameof(DisplayTitle));
+            }
+        }
+    }
+
+    public RdpOptions Options
+    {
+        get => _options;
+        set => Set(ref _options, value);
+    }
+
+    [JsonIgnore]
+    public string TargetEndpoint => string.IsNullOrWhiteSpace(Host) ? "未设置目标" : $"{Host}:{Port}";
+
+    [JsonIgnore]
+    public string DisplayTitle => string.IsNullOrWhiteSpace(Name) ? TargetEndpoint : Name;
+
+    [JsonIgnore]
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(Host);
+
+    [JsonIgnore]
+    public string ProxySummary => Proxy.Type switch
+    {
+        ProxyType.None => "直连",
+        ProxyType.HttpConnect => $"HTTP {Proxy.Host}:{Proxy.Port}",
+        ProxyType.Socks5 => $"SOCKS5 {Proxy.Host}:{Proxy.Port}",
+        ProxyType.Socks4 => $"SOCKS4 {Proxy.Host}:{Proxy.Port}",
+        _ => "直连"
+    };
+
+    /// <summary>反序列化后调用，补全集合内的默认值并刷新派生属性。</summary>
+    public void AfterLoad()
+    {
+        Proxy ??= new ProxySettings();
+        Options ??= new RdpOptions();
+        Raise(nameof(DisplayTitle));
+        Raise(nameof(TargetEndpoint));
+        Raise(nameof(ProxySummary));
+        Raise(nameof(IsConfigured));
+        Raise(nameof(EffectiveLoopbackAddress));
+        Raise(nameof(CredentialTarget));
+        Raise(nameof(CredentialUserName));
+    }
+
+    public ConnectionProfile CloneAsNew(string newName)
+    {
+        var copy = new ConnectionProfile
+        {
+            Name = newName,
+            Host = Host,
+            Port = Port,
+            UserName = UserName,
+            Domain = Domain,
+            Password = Password,
+            Note = Note,
+            // 回环地址刻意不复制：副本要拿一个自己的地址，否则两条配置会争用同一份凭据
+            SavePasswordToCredentialStore = SavePasswordToCredentialStore,
+            Proxy = Proxy.Clone(),
+            Options = Options.Clone()
+        };
+        return copy;
+    }
+}

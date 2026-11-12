@@ -1,0 +1,293 @@
+# RemoteDeskQR — 支持 HTTP / SOCKS 代理、桌面内嵌显示的远程桌面客户端
+
+一个 Windows 桌面程序，功能对标系统自带的「远程桌面连接（mstsc）」，区别有两点：
+
+1. **可以配置 HTTP / SOCKS 代理，通过代理访问内网远程主机**——这是原生 mstsc 做不到的；
+2. **远程画面直接画在程序自己的标签页里**，不弹独立的 mstsc 窗口，可以同时开多个会话来回切换。
+
+![内嵌会话](docs/screenshot-session.png)
+
+![配置界面](docs/screenshot-main.png)
+
+---
+
+## 一、为什么是这个架构
+
+RDP 客户端不能"从零手写"。完整的 RDP 协议栈涉及 X.224 / MCS 连接、CredSSP（NLA）认证、TLS、RDPDR 设备重定向、剪贴板/音频/打印机虚拟通道、RemoteFX 与 AVC444 显示编解码，属于数十人年的工程量（FreeRDP 是团队持续开发十几年的产物）。自己实现的结果只有两种：不稳定，或者功能残缺——都违背"与系统自带完全一致"这个前提。
+
+因此本项目**不重写 RDP 引擎**，只做两件事：把 TCP 流塞进代理，把引擎的画面框进自己的窗口。
+
+```
+┌──────────────────────────────────────────┐
+│ RemoteDeskQR (WPF)                       │
+│                                          │
+│  ┌────────────────────┐   ┌────────────┐ │        HTTP CONNECT
+│  │ mstscax.dll        │   │ TunnelServer│ │ ─────────────────▶ ┌────────┐   3389   ┌────────────┐
+│  │ (RDP ActiveX 控件)  │──▶│ 127.0.0.x  │ │   或 SOCKS5 / SOCKS4a│  Proxy │ ───────▶ │ 目标主机    │
+│  │ 画面画在标签页里     │   │ 本地 TCP   │ │                     │ (正向代理)│         │ RDP Server │
+│  └────────────────────┘   └────────────┘ │                     └────────┘          └────────────┘
+└──────────────────────────────────────────┘
+```
+
+**关键点一：RDP 跑在纯 TCP 之上，隧道对它是完全透明的。** 控件以为自己在连一台 `127.0.0.x` 的本机服务器，实际上这条 TCP 流被代理转发到了内网目标。所以多显示器、剪贴板、驱动器、打印机、智能卡、音频重定向全部是**原生行为**，没有任何"仿制"失真。
+
+**关键点二：画面用的是 Windows 自带的同一个 RDP 控件**（`mstscax.dll` 里的 `MsRdpClient`，就是 mstsc 自己用的那个 COM 组件），以 ActiveX 形式嵌进 WPF。因此功能集与系统 mstsc 完全同步，Windows 更新带来 RDP 新特性时程序自动获得，不需要跟着改代码。
+
+代价只有一个：**RDP 的 UDP 传输层（UDP 3389）无法穿过代理**，会自动回退到 TCP。功能不受影响，弱网环境下画面延迟略高于直连。
+
+---
+
+## 二、功能
+
+**界面**
+
+- 不设独立顶栏：标签栏左端是标签，右端直接是「测试连通性 / 连接 / 断开当前会话」，桌面区域最大化
+- 左侧会话列表 + 右侧多标签页，每个会话一个标签，可并行连接、随时切换
+- 会话上右键出菜单：**连接 / 断开 / 重新连接**；断开与重连只在该主机有活动会话时可点
+- 侧栏宽度可拖动调整，会记住上次的宽度（存 `%APPDATA%\RemoteDesk\ui.json`）
+- 侧栏与内容之间只留 1px 分割线，分隔条底色与侧栏一致，不像一条亮缝
+- 顶部标签栏、配置页内层的「目标 / 代理 / …」标签栏都用与侧栏同一套深色，连成一条深色顶条
+- 配置页与运行中的会话页同处一套标签体系
+- 底部状态栏显示当前会话与隧道入口，不占用桌面区域
+- 自绘深色主题，程序图标与窗口标题统一为 RemoteDeskQR
+
+**代理支持**
+
+| 类型 | CONNECT | 认证 | 域名解析 | 说明 |
+|---|---|---|---|---|
+| 直连 | — | — | 本地 | 不用代理，行为等同原生 mstsc |
+| HTTP | CONNECT 隧道 | Basic | 本地 | Squid / CCProxy / nginx stream 等正向代理。不支持 NTLM/Negotiate |
+| SOCKS5 | CONNECT | 无认证 / 用户名密码 | 本地或远端 | RFC 1928 + RFC 1929，支持 IPv4/IPv6/域名 |
+| SOCKS4 / 4a | CONNECT | USERID | 本地或远端 | 4a 扩展支持域名；不支持 IPv6 |
+
+**远程桌面**
+
+- 内嵌显示；默认让远端分辨率跟随标签页的实际像素尺寸，拖动窗口边缘时动态改分辨率，画面不变形也不断线
+- 也可以关掉「动态分辨率」用固定分辨率（画面会按比例拉伸以填满标签页）
+- 自定义分辨率，颜色深度 15/16/24/32 位
+- 剪贴板、驱动器（可指定盘符）、打印机、智能卡、串口、POS 设备重定向
+- 音频输出方向可选，支持麦克风录制重定向
+- 桌面体验开关：壁纸、字体平滑、桌面组合、窗口拖动、菜单动画、主题
+- 网络级别身份验证（CredSSP / NLA）可开关，证书校验可关闭
+- 连接类型（调制解调器 → LAN）与自动重连
+- RemoteApp：填程序路径可直连单个应用而非完整桌面
+
+**工程特性**
+
+- 密码**不写入 `.rdp` 文件、不进命令行**；内嵌模式下通过 `ClearTextPassword` 在进程内交给控件，落盘的是 DPAPI 加密密文
+- 代理密码与目标密码用 **Windows DPAPI** 加密存储，密文绑定当前用户账户，拷到别的机器解不开
+- 可选**写入 Windows 凭据管理器**，供"用系统 mstsc 打开"的备选模式免手输密码；每个连接用独立的回环地址隔离凭据条目，不覆盖你已有的 `TERMSRV/127.0.0.1`
+- 配置存 `%APPDATA%\RemoteDesk\profiles.json`，写入采用临时文件 + 原子替换，损坏自动备份
+- 代理握手失败给出**可读的中文诊断**（407/403/502、SOCKS 各返回码分别解释），不是一句 "连接失败"
+- 连接前先做通道探测，代理认证/端口策略/目标可达三类问题在发起 RDP 之前就暴露
+
+---
+
+## 三、使用
+
+### 运行
+
+```bash
+dotnet run --project src/RemoteDesk.App
+```
+
+或直接运行发布产物 `publish/RemoteDeskQR.exe`（需要 .NET 10 桌面运行时）。
+
+### 配置一个带代理的连接
+
+1. **目标** 页：填目标主机的**内网地址**（例如 `10.20.30.40`）和端口 3389。域名不需要本机解析。
+2. **代理** 页：
+   - 类型选 `SOCKS5 代理`（内网穿透最通用，推荐）
+   - 代理服务器填代理的 IP 和端口（例如 `192.168.1.10:1080`）
+   - 有认证就填账号密码
+   - 保持勾选「由代理解析目标域名」—— 这样即使目标域名只有内网 DNS 认识也能连
+3. 点 **测试连通性**，确认通道打通（会显示耗时）。
+4. 点 **连接**，画面直接在右侧标签页里出现，密码已填好的话会自动登录。
+
+### 常见代理填法
+
+| 场景 | 类型 | 地址示例 |
+|---|---|---|
+| 公司 Squid 正向代理 | HTTP | `proxy.corp.local:8080` |
+| 自建 SSH 转 SOCKS（`ssh -D 1080`） | SOCKS5 | `127.0.0.1:1080` |
+| 内网跳板机上的 dante / 3proxy | SOCKS5 | `10.0.0.5:1080` |
+| 老式 SOCKS4 服务 | SOCKS4 | `10.0.0.6:1080` |
+
+---
+
+### 免手输密码（可选）
+
+内嵌模式下，只要「目标」页里填了密码，程序就在连接时直接把密码通过 `ClearTextPassword` 交给 RDP 控件，**不需要写任何凭据条目**，也就不会动你系统里已有的 `TERMSRV/*` 记录。
+
+「写入 Windows 凭据管理器」这个开关只对**备选模式**（配置页的「用系统 mstsc 打开」）有意义——那种模式会把凭据写进系统凭据库让 mstsc 自己取用。
+
+**为什么不会覆盖你已有的凭据**
+
+mstsc 的凭据条目名是 `TERMSRV/<主机>`，**不含端口**。如果所有连接都用 `127.0.0.1`，它们会互相覆盖，还会顶掉你原有的 `TERMSRV/127.0.0.1`。所以本程序给每个连接分配一个独立的回环地址：
+
+| 连接 | 隧道入口 | 凭据条目 |
+|---|---|---|
+| A 公司跳板 | `127.0.0.2:52341` | `TERMSRV/127.0.0.2` |
+| B 测试机 | `127.0.0.3:52342` | `TERMSRV/127.0.0.3` |
+| 你原有的 SSH 隧道 | `127.0.0.1:33890` | `TERMSRV/127.0.0.1`（完全不受影响） |
+
+Windows 整个 `127.0.0.0/8` 都是回环地址，所以每条连接都能有自己独立的入口 IP。地址在新建连接时分配、写入配置文件，同一连接始终用同一地址。
+
+**安全边界**
+
+凭据以当前 Windows 账户可解密的形式存于系统凭据库，任何能以你的账户运行的程序都能读回这条明文密码。这是凭据管理器的固有特性，不是本程序引入的额外风险。机器若不是个人独占，建议不要开启，手动输入更稳妥。
+
+---
+
+## 四、已知限制（请务必看）
+
+1. **UDP 传输不可用**。RDP 会协商 UDP 3389 来降低延迟，经代理后无法转发，自动回退 TCP。功能齐全，只是弱网下体验略降。
+2. **域环境 + NLA 可能失败**。控件连的是 `127.0.0.x`，CredSSP 协商时 SPN 会是 `TERMSRV/127.0.0.x` 而不是真实主机名。域账户走 Kerberos 时可能认证失败。处理办法：
+   - 优先用 **本地账户** 或 `主机名\用户名` 形式登录（走 NTLM，不受 SPN 影响）
+   - 若仍失败，在「高级」页**关闭网络级别身份验证**，回退到传统 RDP 安全层（目标端需允许，且会降低安全性）
+3. **证书必然不匹配**。隧道入口是 `127.0.0.x`，服务器证书签发对象是真实主机名。「高级」页的「忽略服务器证书不匹配」默认开启，否则每次连接都会弹证书警告。
+4. **依赖 `mstscax.dll`**。该组件随 Windows 自带，但部分精简版 / PE 镜像裁掉了它，此时内嵌模式无法启动，程序会提示改用「系统 mstsc 打开」。程序会从新版到旧版依次尝试 v12 / v11 / v10 三套控件。
+5. **HTTP 代理仅支持 Basic 认证**。要求 NTLM/Negotiate 的代理需要换 SOCKS 或让代理侧放行。
+6. **企业代理常按端口放行**。CONNECT 到 3389 可能被策略拦截，返回 403 或 502。这需要在代理侧开通，客户端无法绕过。
+7. **SOCKS4 不支持 IPv6**，也没有密码字段（只有 USERID）。
+8. **凭据类型限制**（仅影响备选模式）。写入用的是 `CRED_TYPE_GENERIC` 而非 `CRED_TYPE_DOMAIN_PASSWORD`，原因见第七节。
+
+---
+
+## 五、排障
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 测试连通性报 407 | 代理要认证，或账号密码错 | 核对代理账号；若代理是 NTLM 认证，客户端不支持 |
+| 测试连通性报 403 | 代理策略禁止 CONNECT 该端口 | 代理侧放行 3389 |
+| 测试连通性报 502 / 504 | 代理连不到目标 | 目标地址/端口错，或目标在代理侧不可达 |
+| SOCKS5 报「主机不可达」 | 代理解析不到域名 | 勾选/取消「由代理解析域名」换一种解析方式试试 |
+| 标签页一直停在「正在连接…」 | RDP 控件没拿到窗口句柄，或代理链路卡住 | 看状态栏的隧道入口是否分配成功；若提示「控件无法创建窗口」，见限制第 4 条 |
+| 连上了但画面很卡 | 走了 TCP 回退 | 正常现象，见限制第 1 条；可把「连接类型」调成 LAN 提高压缩效率 |
+| 每次都弹证书警告 | 「忽略服务器证书不匹配」被关了 | 「高级」页重新打开 |
+| 程序启动后列表是空的 | 配置文件损坏 | 会在同目录留 `profiles.json.corrupt-<时间戳>` 备份，重新建连接即可 |
+| 勾了免密仍弹密码框 | 走的是备选模式，且凭据没写进去 | 打开「凭据管理器 → Windows 凭据」，确认有 `TERMSRV/127.0.0.x` 条目；核对用户名是否为 `域\用户` 形式 |
+
+`%APPDATA%\RemoteDesk\` 是配置目录，界面右下角「打开配置目录」可直达。
+
+---
+
+## 六、项目结构
+
+```
+RemoteDesk.sln
+├─ src/
+│  ├─ RemoteDesk.Core/                 核心库（无 UI 依赖，可单独复用）
+│  │  ├─ Proxy/
+│  │  │  ├─ IProxyConnector.cs         连接器抽象 + ProxyConnection
+│  │  │  ├─ DirectConnector.cs         直连
+│  │  │  ├─ HttpConnectConnector.cs    HTTP CONNECT + Basic 认证
+│  │  │  ├─ Socks5Connector.cs         RFC 1928 / 1929
+│  │  │  ├─ Socks4Connector.cs         SOCKS4 / 4a
+│  │  │  ├─ ProxyIo.cs                 逐字节读取，避免吞掉隧道数据
+│  │  │  ├─ ProxySocket.cs             带硬超时的 Socket 封装
+│  │  │  └─ ProxyConnectorFactory.cs   工厂 + 参数校验
+│  │  ├─ Tunnel/
+│  │  │  ├─ TunnelServer.cs            本地 TCP 监听 + 全双工转发 + 字节统计
+│  │  │  └─ LoopbackAddressPool.cs     回环地址分配（用于隔离凭据条目）
+│  │  ├─ Rdp/
+│  │  │  ├─ RdpFileBuilder.cs          .rdp 生成（UTF-16LE + BOM）
+│  │  │  ├─ RdpLauncher.cs             备选模式：启动系统 mstsc
+│  │  │  └─ ConnectivityTester.cs      通道探测
+│  │  ├─ Models/                       ConnectionProfile / ProxySettings / RdpOptions / ProfileStore
+│  │  └─ Security/
+│  │     ├─ DpapiProtector.cs          P/Invoke CryptProtectData
+│  │     └─ WindowsCredentialStore.cs  P/Invoke CredWrite / CredRead / CredDelete
+│  └─ RemoteDesk.App/                  WPF 外壳
+│     ├─ Interop/
+│     │  ├─ RdpActiveXHost.cs          mstscax.dll 控件宿主（AxHost）
+│     │  └─ ComDyn.cs                  IDispatch 后期绑定读写控件属性
+│     ├─ Sessions/EmbeddedSession.cs   一条内嵌会话 = 隧道 + RDP 控件
+│     ├─ Views/                        ProfileEditor / SessionTabView
+│     └─ MainWindow.xaml               侧栏 + 多标签页 + 状态栏
+└─ tests/
+   └─ RemoteDesk.SelfTest/             内置 mock HTTP/SOCKS 代理的端到端自测
+```
+
+### 构建
+
+```bash
+dotnet build RemoteDesk.sln -c Release
+dotnet publish src/RemoteDesk.App -c Release -o publish
+```
+
+### 自测
+
+```bash
+dotnet run --project tests/RemoteDesk.SelfTest
+```
+
+自测会启动真实的 mock 代理（HTTP、SOCKS5、SOCKS4a）与回显服务器，逐项验证握手字节、认证头、ATYP 取值、隧道双向转发与并发，以及回环地址绑定和 Windows 凭据的写入/读取/覆盖/删除，共 21 项。
+
+```bash
+# 界面自检：加载 XAML、捕获数据绑定错误、输出截图
+publish/RemoteDeskQR.exe --smoke-test %TEMP%\rd-smoke.txt
+
+# 内嵌会话自检：真连一台主机，确认画面确实渲染在标签页里并截图
+publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-ui.txt <密码>
+
+# 侧栏拖动自检：注入真实鼠标事件拖分隔条，比对拖动前后侧栏宽度
+publish/RemoteDeskQR.exe --ui-drag %TEMP%\rd-drag.txt 120
+
+# 右键菜单自检：在第一个会话上打真实右键，回读菜单状态并截图
+publish/RemoteDeskQR.exe --ui-menu %TEMP%\rd-menu.txt
+```
+
+---
+
+## 七、实现要点备忘
+
+**代理与隧道**
+
+- **HTTP CONNECT 响应必须逐字节读**到 `\r\n\r\n`。用 StreamReader 会预读并吞掉隧道里的首批数据，导致 RDP 握手莫名卡死。
+- **SOCKS5 应答里的 BND.ADDR/BND.PORT 必须读掉**，否则残留字节会污染后续 RDP 流。
+- **回环地址是隔离凭据的唯一手段**。`TERMSRV/<host>` 不含端口，因此不能靠"换端口"区分连接，只能换 IP。`127.0.0.0/8` 整段都是 loopback，`TcpListener` 绑 `127.0.0.2` 可直接工作（已在自测中验证）。
+- 隧道两个方向任一端 EOF 即整体结束——RDP 是长连接，不需要 TCP 半关闭语义。
+
+**内嵌 RDP 控件（踩坑记录）**
+
+- **控件必须在「已挂进可见父窗口」之后才创建句柄。** 如果在没有父窗口时调用 `CreateControl()`，AxHost 会做一次没有容器的 OLE 就地激活，之后即使再挂到 `WindowsFormsHost` 里，控件表面上还活着，但 `IsHandleCreated` 永远是 false、`Connect()` 静默无事发生。正确顺序是：`Panel.Controls.Add(ax)` → `WindowsFormsHost.Child = panel` → 布局完成 → 等 `HandleCreated` → 再 `Connect()`。
+- **`WindowsFormsHost` 不能是 `Collapsed`。** 隐藏状态下不会创建子窗口，上面的等待永远等不到。会话标签页一开始就让承载层可见，连接过程的画面由控件自己画（它本来就会显示系统原生的进度画面）。
+- **WPF 里同时存在 `System.Windows.Application` 和 `System.Windows.Forms.Application`**，跨 `UseWPF` + `UseWindowsForms` 的项目里必须写全名，否则 CS0104。
+- **不要用强类型互操作。** `aximp` / `tlbimp` 依赖 Windows SDK，且不同系统暴露的 `AdvancedSettings` 层数不一样（v2 / v3 / … / v9）。直接用 `IDispatch` 后期绑定，某个属性不存在就跳过，兼容性最好。
+- **`CallSite` 必须按成员名各建一个。** 绑定器把名字编译进委托，复用同一个站点会让所有属性都写到第一个名字上。`SetMember` 用 `Action<CallSite, object, object>`，`InvokeMember` 用 `Action<CallSite, object>`，签名不能混。
+- **桌面体验那 6 个开关在新版控件上已经不存在了。** `DisableWallpaper` / `DisableFullWindowDrag` / `DisableMenuAnims` / `DisableThemes` / `AllowFontSmoothing` / `AllowDesktopComposition` 在 v12 的 `IMsRdpClientAdvancedSettings` 里查不到，它们被合并成一个位掩码 `PerformanceFlags`（位定义见 MS-RDPBCGR 2.2.1.11）。`.rdp` 文件里仍然写独立的 `disable wallpaper:i:` 等键名，那是文件格式层，mstsc 自己会折算。
+- **`ClearTextPassword` 挂在比较深的 `AdvancedSettings` 层**（实测 v12 是 `AdvancedSettings9`），逐层往下试。
+- **动态改分辨率用 `UpdateSessionDisplaySettings`，它在 IDispatch 上是 7 个参数，不是文档写的 6 个。**
+  第 7 个传 0 即可。参数是「宽、高、物理宽、物理高、桌面缩放因子、设备缩放因子、保留」，
+  调用后 `DesktopWidth/DesktopHeight` 立即变成新值且连接不断——这是 mstsc 拖动窗口边框时的真实行为。
+  直接给 `DesktopWidth/DesktopHeight` 赋值在已连接状态下会抛 COMException，只能连接前设。
+- **`GridSplitter` 必须和目标列处于同一个 Grid。** 它的 `ResizeBehavior="PreviousAndNext"` 是按
+  **直接父级 Grid 的列**解析相邻列的，一旦为了放一条 1px 视觉线而把它包进嵌套的 `Grid`/`Panel`，
+  父级就变成只有隐式一列的容器，上一列／下一列都不存在，结果就是**鼠标按住完全没反应、且不报任何错**。
+  正确写法：视觉线用一个 `Border`（`IsHitTestVisible="False"`）铺在底层，`GridSplitter` 作为主体 Grid 的
+  直接子元素、`Grid.Column` 指到分隔列，两者叠在同一列。
+- **`GridSplitter` 拖完会把两侧列都改成固定像素宽**，星号列因此失去弹性，窗口再放大右侧会空出来。
+  处理办法是拖完把内容列重新设回 `new GridLength(1, GridUnitType.Star)`，只让侧栏保持固定宽度。
+- **`GridSplitter` 拖动的自检只能靠注入真实鼠标事件。** `GridSplitter` 没有可编程的拖动 API，
+  `--ui-drag` 用 `SetCursorPos` + `mouse_event` 分步移动来模拟拖动，再比对侧栏 `ActualWidth` 的前后值。
+- **分隔条别用浅色。** 侧栏是深色、会话页也是深色，中间留一条浅色列会在两侧深色之间显成一道亮缝。
+  做法是给分隔列铺一层与侧栏同色的 `Border`，只在右缘留 1px 分割线，视觉上分隔条直接并入侧栏；
+  可见宽度 4px 就够，拖动热区用负 `Margin` 撑到约 10px。
+- **`StaticResource` 只能引用同一字典里前面已定义的资源。** 在 `App.xaml` 里新增样式时若引用文件后段的
+  画刷（如 `SidebarTextBrush`），解析结果是 `UnsetValue`，而且加载时不报错——要等窗口布局、把该样式应用到
+  控件时才抛「`{DependencyProperty.UnsetValue}` 不是属性 'Foreground' 的有效值」。这类样式里的颜色直接
+  写字面值最省事。
+- **`App.xaml` 里的隐式 `TextBlock` 样式会盖掉从父元素继承来的前景色。** 它的 Setter 优先级高于继承值，
+  所以深色底上的 `TabItem` 会变成「深底深字」。解决办法是在模板的 `ContentPresenter.Resources` 里再定一层
+  隐式 `TextBlock` 样式（局部作用域胜出），用 `AncestorType` 绑定回控件的前景色；直接给 `ContentPresenter`
+  设 `TextBlock.Foreground` 没用，那只是继承值。
+- **关会话要先断开再析构。** `Panel.Dispose()` 会连带销毁 AxHost 持有的 COM 对象，之后 `Disconnect()` 就是在已释放对象上调用。顺序：移出可视树 → 控件自己走完 RDP 断开 → 再 Dispose。
+
+**.rdp 与凭据**
+
+- **`.rdp` 必须是 UTF-16 LE 带 BOM**，且行格式为 `key:type:value`，冒号后不能有空格。
+- **写 RDP 凭据用 `CRED_TYPE_GENERIC`，不用 `CRED_TYPE_DOMAIN_PASSWORD`**。实测 Windows 11 上后者通过
+  `CredWrite` 写入返回 87（ERROR_INVALID_PARAMETER），用系统自带 `cmdkey` 不带 `/generic` 写入同样失败；
+  GENERIC 则读写删全部正常，且正是社区长期使用的 `cmdkey /generic:TERMSRV/<host>` 免密方案所用的类型。
+  密码按 UTF-16 LE 存入 `CredentialBlob`。
