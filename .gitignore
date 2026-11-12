@@ -5,3 +5,4 @@ publish/
 *.user
 *.suo
 .tmp-test/
+publish.zip
