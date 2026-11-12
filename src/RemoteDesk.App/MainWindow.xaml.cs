@@ -85,6 +85,7 @@ public partial class MainWindow : Window
         {
             if (WindowState == WindowState.Minimized)
             {
+                StopLatencyWatch();
                 _bubble?.HideBubble();
             }
             else
@@ -249,6 +250,9 @@ public partial class MainWindow : Window
     private bool _fullscreen;
     private int _hotkeyCount;
     private FullscreenBubble? _bubble;
+
+    /// <summary>气泡圆点的延迟指示灯：每 10 秒静默探一次，只改圆点颜色、不弹任何提示。</summary>
+    private DispatcherTimer? _latencyWatch;
     private WindowStyle _savedWindowStyle;
     private WindowState _savedWindowState;
     private ResizeMode _savedResizeMode;
@@ -686,6 +690,17 @@ public partial class MainWindow : Window
         _bubble.Place(ContentBounds(), !_uiState.BubbleOnLeft, _uiState.BubbleTopRatio);
         _bubble.ShowBubble();
 
+        // 圆点颜色要反映实时延迟：有连上的会话就开始 10 秒一次的静默探测
+        if (HasConnectedSession)
+        {
+            StartLatencyWatch();
+        }
+        else
+        {
+            StopLatencyWatch();
+            _bubble.ApplyLatency(null);
+        }
+
         // 模式刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RepositionBubble));
     }
@@ -693,6 +708,8 @@ public partial class MainWindow : Window
     /// <summary>收起气泡，顺手把它拖出来的位置记进 ui.json。</summary>
     private void HideBubble(bool save)
     {
+        StopLatencyWatch();
+
         if (_bubble is not { IsVisible: true } closing)
         {
             return;
@@ -761,6 +778,7 @@ public partial class MainWindow : Window
     /// <summary>气泡面板里的「最小化」：主窗口收进任务栏，会话与隧道都保持不动。</summary>
     private void MinimizeMainWindow()
     {
+        StopLatencyWatch();
         _bubble?.HideBubble();
         WindowState = WindowState.Minimized;
     }
@@ -778,6 +796,97 @@ public partial class MainWindow : Window
             profile.Proxy, profile.Host, profile.Port, cts.Token);
 
         return probe.Success ? (int)Math.Round(probe.Elapsed.TotalMilliseconds) : null;
+    }
+
+    // ================= 气泡圆点的延迟指示灯 =================
+    // 圆点颜色 = 延迟分级（<150ms 浅绿 / 150~300ms 橙 / 300ms+ 红）。
+    // 采样节奏：每 10 秒测一次，攒 3 次取平均，也就是每 30 秒才核对一次颜色——
+    // 单次抖动不会让圆点乱闪，出现的颜色代表最近半分钟的真实水平。
+    // 只刷圆点颜色，不弹文字、不展开气泡，不会像早期「每 10 秒展开胶囊报延迟」那样干扰视线。
+
+    private const int LatencyWatchSeconds = 10;
+    private const int LatencySamplesPerColor = 3;
+
+    private readonly Queue<int?> _latencySamples = new();
+
+    private void StartLatencyWatch()
+    {
+        if (_latencyWatch is null)
+        {
+            _latencyWatch = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(LatencyWatchSeconds)
+            };
+
+            _latencyWatch.Tick += async (_, _) => await RefreshLatencyAsync();
+        }
+
+        if (!_latencyWatch.IsEnabled)
+        {
+            _latencySamples.Clear();
+            _latencyWatch.Start();
+
+            // 刚连上 / 刚切标签时先开个头，不用空等一个周期；
+            // 已经在跑就不要重复探（UpdateFloatingBubble 会被布局变化频繁调到）
+            _ = RefreshLatencyAsync();
+        }
+    }
+
+    private void StopLatencyWatch()
+    {
+        if (_latencyWatch is { IsEnabled: true })
+        {
+            _latencyWatch.Stop();
+        }
+
+        _latencySamples.Clear();
+    }
+
+    /// <summary>采一次样；攒够 3 次才取平均刷圆点颜色（30 秒一次）。</summary>
+    private async Task RefreshLatencyAsync()
+    {
+        if (_bubble is not { IsVisible: true })
+        {
+            return;
+        }
+
+        if (!HasConnectedSession)
+        {
+            // 还在连接中 / 已掉线：不给颜色，保持中性灰
+            _latencySamples.Clear();
+            _bubble.ApplyLatencyDot(null);
+            return;
+        }
+
+        var ms = await ProbeLatencyAsync();
+
+        if (!TryAverageLatency(ms, out var average))
+        {
+            return;
+        }
+
+        _bubble.ApplyLatency(average);
+    }
+
+    /// <summary>
+    /// 收一个样本；攒够 3 个才算得出平均值（返回 true）。三次都失败才按「未知」处理，
+    /// 部分失败就按成功那几次的平均——偶发一次探测超时不该把圆点变灰。
+    /// </summary>
+    private bool TryAverageLatency(int? sample, out int? average)
+    {
+        _latencySamples.Enqueue(sample);
+
+        if (_latencySamples.Count < LatencySamplesPerColor)
+        {
+            average = null;
+            return false;
+        }
+
+        var valid = _latencySamples.Where(v => v.HasValue).Select(v => v!.Value).ToList();
+        _latencySamples.Clear();
+
+        average = valid.Count > 0 ? (int)Math.Round(valid.Average()) : null;
+        return true;
     }
 
     private void SyncBubbleOptions()
@@ -1074,6 +1183,69 @@ public partial class MainWindow : Window
 
     /// <summary>自检用：不依赖鼠标，直接触发面板里的「恢复」（退出最大化/全屏）。</summary>
     internal void InvokeBubbleExitForTest() => _bubble?.InvokeRestore();
+
+    /// <summary>自检用：依次灌入几档延迟，回报圆点变成什么颜色（验证分级阈值）。</summary>
+    internal string LatencyDotColorsForTest()
+    {
+        if (_bubble is null)
+        {
+            return "DOT_COLORS=no-bubble";
+        }
+
+        var parts = new List<string>();
+
+        foreach (var ms in new int?[] { 100, 149, 150, 300, 301, 800, null })
+        {
+            _bubble.ApplyLatency(ms);
+            parts.Add($"{(ms?.ToString() ?? "null")}={_bubble.DotColorHex}");
+        }
+
+        return "DOT_COLORS=" + string.Join("|", parts);
+    }
+
+    /// <summary>自检用：灌几组合成样本，回报「攒 3 取平均」的结果（验证 30 秒一次的取数口径）。</summary>
+    internal string LatencyAverageForTest()
+    {
+        var report = new List<string>();
+
+        void Run(string label, params int?[] samples)
+        {
+            _latencySamples.Clear();
+            int? average = null;
+
+            foreach (var sample in samples)
+            {
+                if (TryAverageLatency(sample, out var value))
+                {
+                    average = value;
+                }
+            }
+
+            report.Add($"{label}={average?.ToString() ?? "null"}");
+        }
+
+        Run("100,100,100", 100, 100, 100);
+        Run("100,150,200", 100, 150, 200);
+        Run("400,500,300", 400, 500, 300);
+        Run("120,null,180", 120, null, 180);
+        Run("null,null,null", null, null, null);
+
+        _latencySamples.Clear();
+        return "LATENCY_AVG=" + string.Join("|", report);
+    }
+
+    /// <summary>自检用：连采 3 次（等于跑满 30 秒的节奏）后回报圆点颜色。</summary>
+    internal async Task<string> RefreshLatencyDotForTestAsync()
+    {
+        _latencySamples.Clear();
+
+        for (var i = 0; i < LatencySamplesPerColor; i++)
+        {
+            await RefreshLatencyAsync();
+        }
+
+        return $"DOT_LIVE={_bubble?.DotColorHex ?? "none"}";
+    }
 
     /// <summary>自检用：直接触发面板里的「全屏」。</summary>
     internal void InvokeBubbleFullscreenForTest() => _bubble?.InvokeFullscreen();

@@ -174,14 +174,37 @@ public partial class FullscreenBubble : Window
             ms = null;
         }
 
-        ApplyLatency(ms);
+        ApplyLatencyText(ms);
     }
 
-    public void ApplyLatency(int? ms)
+    /// <summary>面板上那行小字：单次探测值，和圆点的 30 秒平均值分开维护。</summary>
+    private void ApplyLatencyText(int? ms)
     {
         _latencyMs = ms;
         PanelLatency.Text = ms is { } p ? $"延时 {p} ms" : "延时 —";
     }
+
+    /// <summary>圆点颜色 + 面板小字一起设（圆点用 10 秒一次、三次平均后的值）。</summary>
+    public void ApplyLatency(int? ms)
+    {
+        ApplyLatencyText(ms);
+        ApplyLatencyDot(ms);
+    }
+
+    /// <summary>只改圆点颜色：主窗口按「10s 一测、取 3 次平均、每 30s 刷一次」驱动它。</summary>
+    public void ApplyLatencyDot(int? ms) => QualityDot.Fill = new SolidColorBrush(LatencyColor(ms));
+
+    /// <summary>
+    /// 圆点颜色就是延迟分级：&lt;150ms 浅绿、150~300ms 橙、300ms 以上红；
+    /// 测不到（未连接 / 探测失败）保持中性灰，不要用红色吓人。
+    /// </summary>
+    private static Color LatencyColor(int? ms) => ms switch
+    {
+        null => Color.FromRgb(0xC6, 0xCE, 0xDA),
+        < 150 => Color.FromRgb(0x4A, 0xDE, 0x80),
+        <= 300 => Color.FromRgb(0xFB, 0x92, 0x3C),
+        _ => Color.FromRgb(0xEF, 0x44, 0x44)
+    };
 
     public int? LatencyMs => _latencyMs;
 
@@ -432,6 +455,10 @@ public partial class FullscreenBubble : Window
 
     internal (bool Fullscreen, bool Restore, bool Minimize) ActionStates =>
         (FullscreenAction.IsEnabled, RestoreAction.IsEnabled, MinimizeAction.IsEnabled);
+
+    /// <summary>自检用：当前圆点填充色（#AARRGGBB）。</summary>
+    internal string DotColorHex =>
+        QualityDot.Fill is SolidColorBrush brush ? brush.Color.ToString() : "none";
 
     internal Rect ScreenBounds => _screen;
 }

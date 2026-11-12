@@ -718,6 +718,13 @@ public partial class App : Application
             report.AppendLine($"FULL_FROM_BUBBLE={fullFromBubble}");
             report.AppendLine($"RESTORE_FROM_BUBBLE={restoreFromBubble}");
 
+            // ---- 圆点延迟分级配色 ----
+            report.AppendLine(window.LatencyDotColorsForTest());
+            report.AppendLine(window.LatencyAverageForTest());
+            report.AppendLine(await window.RefreshLatencyDotForTestAsync());
+            report.AppendLine(
+                $"SHOT_DOT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".dot.png"))}");
+
             // ---- 断开后自动重连（最多 15 秒）----
             report.AppendLine("---- 自动重连 ----");
             await window.DisconnectActiveForTestAsync();
