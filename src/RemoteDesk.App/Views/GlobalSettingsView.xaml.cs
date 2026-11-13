@@ -1,0 +1,484 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace RemoteDesk.App.Views;
+
+/// <summary>快捷键改动事件参数。</summary>
+internal sealed class HotkeysChangedEventArgs : EventArgs
+{
+    public HotkeyBinding? Minimize { get; init; }
+    public HotkeyBinding? Escape { get; init; }
+}
+
+/// <summary>手势下拉项：Value 存进 ui.json，Label 只给用户看。</summary>
+internal sealed record GestureOption(BubbleAction Value, string Label);
+
+/// <summary>
+/// 全局设置页（标签页，不再弹窗）：全局代理、悬浮气泡（大小 / 边框颜色 / 手势 / 悬停时长）、全局快捷键。
+/// 全局代理直接绑定 UiState.GlobalProxy（Property 改变即落盘，主窗口已挂监听）；
+/// 气泡大小、边框颜色、快捷键变化通过事件交给主窗口即时应用。
+/// 快捷键录制走 PreviewKeyDown——按键在控件层面先被截住，不会漏给里面的输入控件。
+/// </summary>
+internal partial class GlobalSettingsView : UserControl
+{
+    private const string CapturePrompt = "按下快捷键…";
+
+    /// <summary>最近使用色卡的种子：首次使用（还没有任何记录）时先摆这 6 个。空串 = 默认白。</summary>
+    private static readonly string[] RecentColorSeeds =
+    {
+        "",
+        "#7DD3FC",
+        "#86EFAC",
+        "#FCD34D",
+        "#F9A8D4",
+        "#CBD5E1",
+    };
+
+    private const int RecentColorLimit = 6;
+
+    /// <summary>三种手势都能选的动作，顺序即下拉顺序。</summary>
+    private static readonly GestureOption[] GestureOptions =
+    {
+        new(BubbleAction.None, "无"),
+        new(BubbleAction.Minimize, "最小化窗口"),
+        new(BubbleAction.Restore, "恢复正常 / 退出全屏"),
+        new(BubbleAction.ToggleMinimize, "最小化 / 恢复切换"),
+        new(BubbleAction.Switch, "切到这台主机"),
+        new(BubbleAction.Menu, "打开功能菜单"),
+        new(BubbleAction.Fullscreen, "进入全屏"),
+    };
+
+    private readonly UiState _state;
+    private HotkeyBinding? _minimize;
+    private HotkeyBinding? _escape;
+    private Button? _capturing;
+    private bool _loadingSizes;
+    private bool _loadingGestures;
+
+    /// <summary>开始录制快捷键：主窗口要先撤掉已注册热键，否则系统把组合键吞掉录不到。</summary>
+    public event EventHandler? CaptureStarted;
+
+    /// <summary>快捷键改动（含恢复默认），主窗口负责落盘并重新注册。</summary>
+    public event EventHandler<HotkeysChangedEventArgs>? HotkeysChosen;
+
+    /// <summary>气泡大小三档（30 / 36 / 42）。</summary>
+    public event EventHandler<double>? BubbleSizeChosen;
+
+    /// <summary>气泡边框颜色（空串 = 默认白）。</summary>
+    public event EventHandler<string>? BorderColorChosen;
+
+    /// <summary>气泡手势 / 悬停时长改动，主窗口负责落盘并灌给所有气泡。</summary>
+    public event EventHandler? BubbleGesturesChanged;
+
+    public GlobalSettingsView(ViewModels.MainViewModel vm, UiState state)
+    {
+        InitializeComponent();
+
+        _state = state;
+
+        // 代理表单直接绑全局代理对象：改一处 = 改 UiState，落盘由主窗口的 PropertyChanged 监听完成
+        ProxyForm.DataContext = state.GlobalProxy;
+        ProxyTypeBox.ItemsSource = vm.ProxyTypeOptions;
+        ProxyPasswordBox.Password = state.GlobalProxy.Password;
+
+        _minimize = HotkeyBinding.Parse(state.MinimizeHotkey);
+        _escape = HotkeyBinding.Parse(state.EscapeHotkey);
+        RefreshHotkeyButtons();
+
+        BuildBorderSwatches();
+
+        _loadingSizes = true;
+        switch (state.BubbleDiameter)
+        {
+            case 42: SizeLarge.IsChecked = true; break;
+            case 36: SizeMedium.IsChecked = true; break;
+            default: SizeSmall.IsChecked = true; break;
+        }
+
+        _loadingSizes = false;
+
+        LoadGestureSettings();
+    }
+
+    // ================= 气泡手势 / 悬停时长 =================
+
+    private void LoadGestureSettings()
+    {
+        _loadingGestures = true;
+        try
+        {
+            ClickActionBox.ItemsSource = GestureOptions;
+            DoubleClickActionBox.ItemsSource = GestureOptions;
+            RightClickActionBox.ItemsSource = GestureOptions;
+
+            ClickActionBox.SelectedValue = _state.BubbleClickAction;
+            DoubleClickActionBox.SelectedValue = _state.BubbleDoubleClickAction;
+            RightClickActionBox.SelectedValue = _state.BubbleRightClickAction;
+            HoverDelayBox.Text = _state.BubbleHoverDelayMs.ToString();
+        }
+        finally
+        {
+            _loadingGestures = false;
+        }
+    }
+
+    private void OnGestureChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingGestures)
+        {
+            return;
+        }
+
+        _state.BubbleClickAction = ClickActionBox.SelectedValue as BubbleAction? ?? BubbleAction.None;
+        _state.BubbleDoubleClickAction = DoubleClickActionBox.SelectedValue as BubbleAction? ?? BubbleAction.None;
+        _state.BubbleRightClickAction = RightClickActionBox.SelectedValue as BubbleAction? ?? BubbleAction.None;
+        BubbleGesturesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnHoverDelayCommit(object sender, RoutedEventArgs e) => CommitHoverDelay();
+
+    private void OnHoverDelayKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitHoverDelay();
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>悬停时长：只收 0 ~ 10000 的整数，非法输入回退到当前值并回写文本框。</summary>
+    private void CommitHoverDelay()
+    {
+        if (_loadingGestures)
+        {
+            return;
+        }
+
+        var ms = int.TryParse(HoverDelayBox.Text.Trim(), out var parsed)
+            ? Math.Clamp(parsed, 0, 10000)
+            : _state.BubbleHoverDelayMs;
+
+        HoverDelayBox.Text = ms.ToString();
+        if (ms == _state.BubbleHoverDelayMs)
+        {
+            return;
+        }
+
+        _state.BubbleHoverDelayMs = ms;
+        BubbleGesturesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    // ================= 气泡大小 =================
+
+    private void OnBubbleSizeChecked(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSizes)
+        {
+            return;
+        }
+
+        var d = ReferenceEquals(sender, SizeLarge) ? 42.0
+            : ReferenceEquals(sender, SizeMedium) ? 36.0
+            : 30.0;
+
+        if (_state.BubbleDiameter != d)
+        {
+            _state.BubbleDiameter = d;
+            BubbleSizeChosen?.Invoke(this, d);
+        }
+    }
+
+    // ================= 气泡边框颜色 =================
+
+    private void BuildBorderSwatches() => RebuildBorderSwatches();
+
+    /// <summary>按最近使用记录重建色卡：最新在前、不重复、最多 6 个，末尾固定一个「自定义…」。</summary>
+    private void RebuildBorderSwatches()
+    {
+        BorderColorSwatches.Children.Clear();
+
+        foreach (var hex in NormalizeRecent(_state.BubbleRecentColors))
+        {
+            BorderColorSwatches.Children.Add(MakeSwatch(hex));
+        }
+
+        var custom = new Button
+        {
+            Content = "自定义…",
+            Style = (Style)FindResource("SecondaryButton"),
+            Padding = new Thickness(10, 3, 10, 3),
+            FontSize = 12,
+            Margin = new Thickness(10, 0, 0, 0),
+            ToolTip = "从系统取色器里选任意颜色"
+        };
+        custom.Click += OnBorderColorMore;
+        BorderColorSwatches.Children.Add(custom);
+
+        MarkSelectedSwatch(_state.BubbleBorderColorHex);
+    }
+
+    /// <summary>规范化最近使用列表：统一大写 #RRGGBB（空串 = 白）、按序去重、截到 6 条；空列表补种子。</summary>
+    private static List<string> NormalizeRecent(List<string>? raw)
+    {
+        var result = new List<string>();
+        foreach (var item in raw ?? [])
+        {
+            var hex = NormalizeHex(item);
+            if (!result.Contains(hex))
+            {
+                result.Add(hex);
+            }
+        }
+
+        if (result.Count == 0)
+        {
+            result.AddRange(RecentColorSeeds);
+        }
+
+        return result.Take(RecentColorLimit).ToList();
+    }
+
+    private static string NormalizeHex(string? hex)
+    {
+        var raw = hex?.Trim() ?? string.Empty;
+        if (raw.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        raw = raw.TrimStart('#');
+        return raw.Length == 6 ? "#" + raw.ToUpperInvariant() : string.Empty;
+    }
+
+    /// <summary>把刚用过的颜色提到最近使用最前面并重建色卡。</summary>
+    private static List<string> RecordRecentColor(List<string>? raw, string hex)
+    {
+        var result = NormalizeRecent(raw);
+        result.RemoveAll(h => string.Equals(h, hex, StringComparison.OrdinalIgnoreCase));
+        result.Insert(0, hex);
+        return result.Take(RecentColorLimit).ToList();
+    }
+
+    private Button MakeSwatch(string hex)
+    {
+        var color = ParseHex(hex);
+        var button = new Button
+        {
+            Tag = hex,
+            ToolTip = hex.Length == 0 ? "默认白" : hex,
+            Margin = new Thickness(0, 0, 10, 0),
+            Padding = new Thickness(0),
+            Cursor = Cursors.Hand,
+            Focusable = false,
+            Content = new Border
+            {
+                Width = 30,
+                Height = 20,
+                CornerRadius = new CornerRadius(4),
+                Background = new SolidColorBrush(color),
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80))
+            }
+        };
+        button.Click += (_, _) => ApplyBorderColor(hex);
+        return button;
+    }
+
+    private void ApplyBorderColor(string hex)
+    {
+        _state.BubbleBorderColorHex = hex;
+        _state.BubbleRecentColors = RecordRecentColor(_state.BubbleRecentColors, hex);
+        RebuildBorderSwatches();
+        MarkSelectedSwatch(hex);
+        BorderColorChosen?.Invoke(this, hex);
+    }
+
+    private void MarkSelectedSwatch(string hex)
+    {
+        foreach (var child in BorderColorSwatches.Children.OfType<Button>())
+        {
+            if (child.Content is Border border)
+            {
+                var selected = string.Equals((string)child.Tag, hex, StringComparison.OrdinalIgnoreCase);
+                border.BorderThickness = new Thickness(selected ? 2 : 1);
+                border.BorderBrush = new SolidColorBrush(selected
+                    ? Color.FromRgb(0x25, 0x63, 0xEB)
+                    : Color.FromRgb(0x6B, 0x72, 0x80));
+            }
+        }
+    }
+
+    /// <summary>「自定义…」：走系统取色对话框，选完写回并应用。</summary>
+    private void OnBorderColorMore(object sender, RoutedEventArgs e)
+    {
+        using var dialog = new System.Windows.Forms.ColorDialog
+        {
+            FullOpen = true,
+            AnyColor = true,
+            Color = System.Drawing.ColorTranslator.FromHtml(
+                CardColorOr(_state.BubbleBorderColorHex, "#FFFFFF"))
+        };
+
+        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+        {
+            return;
+        }
+
+        var hex = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}";
+        ApplyBorderColor(hex);
+    }
+
+    private static string CardColorOr(string? hex, string fallback)
+    {
+        try
+        {
+            System.Drawing.ColorTranslator.FromHtml(string.IsNullOrWhiteSpace(hex) ? fallback : hex);
+            return hex!;
+        }
+        catch (Exception)
+        {
+            return fallback;
+        }
+    }
+
+    private static Color ParseHex(string? hex)
+    {
+        var raw = hex?.Trim().TrimStart('#');
+        if (raw is not { Length: 6 })
+        {
+            return Colors.White;
+        }
+
+        try
+        {
+            return Color.FromRgb(
+                Convert.ToByte(raw[..2], 16),
+                Convert.ToByte(raw[2..4], 16),
+                Convert.ToByte(raw[4..], 16));
+        }
+        catch (Exception)
+        {
+            return Colors.White;
+        }
+    }
+
+    // ================= 全局代理 =================
+
+    private void OnProxyPasswordChanged(object sender, RoutedEventArgs e)
+    {
+        // PasswordBox 不走双向绑定，直接把明文写进全局代理对象（落盘时由 DPAPI 加密）
+        _state.GlobalProxy.Password = ProxyPasswordBox.Password;
+    }
+
+    // ================= 快捷键录制 =================
+
+    private void BeginCapture(Button button)
+    {
+        _capturing = button;
+        button.Content = CapturePrompt;
+        HintText.Text = "现在按下组合键：Esc 取消录制，Backspace 清除这条热键。";
+        button.Focus();
+
+        // RegisterHotKey 占住的组合会被系统直接吞掉，录制期间必须先撤掉
+        CaptureStarted?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnCaptureMinimizeClick(object sender, RoutedEventArgs e) => BeginCapture(MinimizeHotkeyButton);
+
+    private void OnCaptureEscapeClick(object sender, RoutedEventArgs e) => BeginCapture(EscapeHotkeyButton);
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (_capturing is null)
+        {
+            base.OnPreviewKeyDown(e);
+            return;
+        }
+
+        e.Handled = true;
+
+        // Alt 组合在 WPF 里会以 Key.System 出现，真正的按键在 SystemKey 上
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (key == Key.Escape)
+        {
+            _capturing = null;
+            RefreshHotkeyButtons();
+            return;
+        }
+
+        // 只按住修饰键时继续等主键，别把 Ctrl 本身录成热键
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+        {
+            return;
+        }
+
+        var target = _capturing;
+        _capturing = null;
+
+        if (key is Key.Back or Key.Delete)
+        {
+            Assign(target, null);
+            RefreshHotkeyButtons();
+            RaiseHotkeys();
+            return;
+        }
+
+        var binding = HotkeyBinding.FromKeyboard(key, Keyboard.Modifiers);
+        if (!binding.IsUsable)
+        {
+            HintText.Text = "这个组合不行：至少要带上 Ctrl、Alt 或 Win 之一，否则会和正常打字冲突。";
+            return;
+        }
+
+        Assign(target, binding);
+        RefreshHotkeyButtons();
+        RaiseHotkeys();
+    }
+
+    private void Assign(Button target, HotkeyBinding? binding)
+    {
+        if (ReferenceEquals(target, MinimizeHotkeyButton))
+        {
+            _minimize = binding;
+        }
+        else
+        {
+            _escape = binding;
+        }
+    }
+
+    private void RefreshHotkeyButtons()
+    {
+        MinimizeHotkeyButton.Content = _minimize?.ToString() ?? "未设置";
+        EscapeHotkeyButton.Content = _escape?.ToString() ?? "未设置";
+    }
+
+    private void RaiseHotkeys() =>
+        HotkeysChosen?.Invoke(this, new HotkeysChangedEventArgs { Minimize = _minimize, Escape = _escape });
+
+    private void OnClearMinimizeClick(object sender, RoutedEventArgs e)
+    {
+        _minimize = null;
+        RefreshHotkeyButtons();
+        RaiseHotkeys();
+    }
+
+    private void OnClearEscapeClick(object sender, RoutedEventArgs e)
+    {
+        _escape = null;
+        RefreshHotkeyButtons();
+        RaiseHotkeys();
+    }
+
+    private void OnResetDefaultsClick(object sender, RoutedEventArgs e)
+    {
+        _minimize = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultMinimizeHotkey);
+        _escape = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultEscapeHotkey);
+        RefreshHotkeyButtons();
+        RaiseHotkeys();
+    }
+}

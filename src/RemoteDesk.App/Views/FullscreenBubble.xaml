@@ -153,9 +153,10 @@
         <Border x:Name="Bubble" Height="30" HorizontalAlignment="Left" VerticalAlignment="Center"
                 CornerRadius="15" Background="#8010171F" BorderBrush="#59FFFFFF" BorderThickness="1"
                 Margin="0,0,-15,0"
+                MouseEnter="OnBubbleMouseEnter" MouseLeave="OnBubbleMouseLeave"
                 MouseLeftButtonDown="OnBubbleMouseDown" MouseMove="OnBubbleMouseMove"
                 MouseLeftButtonUp="OnBubbleMouseUp" MouseRightButtonUp="OnBubbleMouseRightUp"
-                Cursor="SizeAll" ToolTip="单击最小化，双击切换，右键设置，按住可拖动">
+                Cursor="SizeAll">
             <Grid>
                 <!-- 气泡背景现在是主机卡片的颜色，圆点加一圈暗描边，浅色底上也不会糊掉 -->
                 <Ellipse x:Name="QualityDot" Width="6" Height="6" Fill="#C6CEDA"
@@ -164,11 +165,14 @@
             </Grid>
         </Border>
 
-        <!-- 设置面板：Popup 是独立顶层窗口，同样压得住 RDP 控件 -->
-        <Popup x:Name="PanelHost" StaysOpen="False" AllowsTransparency="True" Placement="Left"
+        <!-- 设置面板：Popup 是独立顶层窗口，同样压得住 RDP 控件。
+             StaysOpen 必须为 True：False 会让 Popup 打开时捕获鼠标，悬停弹出后再点气泡，
+             第一下只会被 Popup 拿去关自己，单击/双击手势全被吞掉。关闭交给悬停离开计时器。 -->
+        <Popup x:Name="PanelHost" StaysOpen="True" AllowsTransparency="True" Placement="Left"
                PlacementTarget="{Binding ElementName=Bubble}" HorizontalOffset="-6" VerticalOffset="0">
-            <Border Width="238" Background="#FC1C212B" BorderBrush="#33FFFFFF" BorderThickness="1"
-                    CornerRadius="10" Padding="12,11">
+            <Border x:Name="PanelRoot" Width="238" Background="#FC1C212B" BorderBrush="#33FFFFFF" BorderThickness="1"
+                    CornerRadius="10" Padding="12,11"
+                    MouseEnter="OnPanelMouseEnter" MouseLeave="OnPanelMouseLeave">
                 <StackPanel>
                     <Grid>
                         <!-- 多主机时面板要能看出自己属于哪台：标题就是主机名 -->
@@ -235,28 +239,24 @@
                         </Grid.ColumnDefinitions>
 
                         <Button x:Name="FullscreenAction" Grid.Column="0" Style="{StaticResource PanelAction}"
-                                Click="OnFullscreenClick" ToolTip="进入全屏：铺满整块屏幕，隐藏边框与任务栏">
+                                Click="OnFullscreenClick">
                             <!-- 前景色直接绑按钮：全局隐式 TextBlock 样式会把文字刷成深色，深底上等于隐形 -->
                             <TextBlock Text="全屏" FontSize="12" TextAlignment="Center"
                                        Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                         </Button>
 
                         <Button x:Name="RestoreAction" Grid.Column="2" Style="{StaticResource PanelAction}"
-                                Click="OnRestoreClick" ToolTip="退出最大化/全屏，回到初始的常态窗口">
+                                Click="OnRestoreClick">
                             <TextBlock Text="恢复" FontSize="12" TextAlignment="Center"
                                        Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                         </Button>
 
                         <Button x:Name="MinimizeAction" Grid.Column="4" Style="{StaticResource PanelAction}"
-                                Click="OnMinimizeClick" ToolTip="最小化 RemoteDeskQR（会话保持连接）">
+                                Click="OnMinimizeClick">
                             <TextBlock Text="最小化" FontSize="12" TextAlignment="Center"
                                        Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                         </Button>
                     </Grid>
-
-                    <TextBlock x:Name="PanelHint" Text="Ctrl+Alt+Break 退出"
-                               FontSize="10.5" Foreground="#79808C" Margin="0,8,0,0"
-                               TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
         </Popup>

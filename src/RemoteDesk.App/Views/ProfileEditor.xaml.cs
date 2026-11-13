@@ -13,6 +13,7 @@ public partial class ProfileEditor : UserControl
 {
     private MainViewModel? _vm;
     private bool _syncingPassword;
+    private bool _syncingProxySource;
 
     public ProfileEditor()
     {
@@ -60,6 +61,76 @@ public partial class ProfileEditor : UserControl
         {
             _syncingPassword = false;
         }
+
+        SyncProxySource();
+    }
+
+    // ================= 代理来源（全局 / 自定义） =================
+
+    /// <summary>把表单同步成当前主机的代理来源：全局模式下自定义配置整体收起。</summary>
+    private void SyncProxySource()
+    {
+        _syncingProxySource = true;
+        try
+        {
+            ProxySourceBox.SelectedIndex = _vm?.SelectedProfile is { UseGlobalProxy: true } ? 1 : 0;
+            UpdateProxySourceUi();
+        }
+        finally
+        {
+            _syncingProxySource = false;
+        }
+    }
+
+    private void UpdateProxySourceUi()
+    {
+        var useGlobal = ProxySourceBox.SelectedIndex == 1;
+        CustomProxyPanel.Visibility = useGlobal ? Visibility.Collapsed : Visibility.Visible;
+        GlobalProxyHint.Visibility = useGlobal ? Visibility.Visible : Visibility.Collapsed;
+        GlobalProxyPanel.Visibility = useGlobal ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!useGlobal)
+        {
+            return;
+        }
+
+        // 走全局代理时展示全局配置（只读）：真正要改去顶栏「全局设置」
+        if (ProxySettings.GlobalFallback is not { } g)
+        {
+            GlobalProxyHint.Text = "全局代理配置暂不可读，请打开顶栏「全局设置」查看。";
+            return;
+        }
+
+        var typeLabel = _vm?.ProxyTypeOptions?.FirstOrDefault(o => Equals(o.Value, g.Type))?.Label ?? g.Type.ToString();
+        GlobalProxyTypeText.Text = "代理类型：" + (g.IsProxyEnabled ? typeLabel : "不使用代理（直连）");
+        GlobalProxyAddressText.Text = g.IsProxyEnabled
+            ? $"代理服务器：{g.Host}:{g.Port}"
+            : "代理服务器：—";
+        GlobalProxyAccountText.Text = g.IsProxyEnabled
+            ? "账号：" + (string.IsNullOrEmpty(g.UserName) ? "（空）" : g.UserName)
+                + "；密码：" + (string.IsNullOrEmpty(g.Password) ? "未设置" : "已设置")
+            : "账号 / 密码：—";
+        GlobalProxyRemoteDnsText.Text = g.IsProxyEnabled
+            ? "由代理解析目标域名：" + (g.RemoteDns ? "开" : "关")
+            : "由代理解析目标域名：—";
+        GlobalProxyTimeoutText.Text = $"连接超时：{g.ConnectTimeoutSeconds} 秒";
+    }
+
+    private void OnProxySourceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingProxySource || _vm?.SelectedProfile is not { } profile)
+        {
+            return;
+        }
+
+        var useGlobal = ProxySourceBox.SelectedIndex == 1;
+        if (profile.UseGlobalProxy != useGlobal)
+        {
+            profile.UseGlobalProxy = useGlobal;
+            _vm.Save();
+        }
+
+        UpdateProxySourceUi();
     }
 
     private void OnTargetPasswordChanged(object sender, RoutedEventArgs e)

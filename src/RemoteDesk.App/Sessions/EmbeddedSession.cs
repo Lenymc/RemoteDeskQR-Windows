@@ -90,8 +90,11 @@ public sealed class EmbeddedSession : IAsyncDisposable
     /// <summary>
     /// 建好「隧道 + 控件」但先不发起连接。
     /// 必须等控件真正挂进窗口（有了 HWND）之后再 Connect，否则部分系统上会静默失败。
+    /// <paramref name="proxyOverride"/>：主机勾了「使用全局代理」时由调用方传入全局代理，
+    /// 不传则用主机自己的配置。
     /// </summary>
-    public static EmbeddedSession Create(ConnectionProfile profile, Action<TunnelLogLevel, string> log)
+    public static EmbeddedSession Create(ConnectionProfile profile,
+        Action<TunnelLogLevel, string> log, ProxySettings? proxyOverride = null)
     {
         // 先确认本机有可用的内嵌控件，再启动隧道。
         // AxHost 是在挂进窗口、创建句柄时才真正 CoCreateInstance，等那时候失败就来不及
@@ -104,7 +107,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         TunnelServer tunnel;
         try
         {
-            var connector = ProxyConnectorFactory.Create(profile.Proxy);
+            var connector = ProxyConnectorFactory.Create(proxyOverride ?? profile.Proxy);
             tunnel = TunnelServer.Start(connector, profile.Host, profile.Port, 0,
                 profile.EffectiveLoopbackAddress);
         }

@@ -10,7 +10,7 @@ namespace RemoteDesk.App.Views;
 /// <summary>
 /// 贴在界面右缘的那颗半透明小气泡：常态、最大化、全屏都显示，且形态一致——都是被边缘裁掉一半的半圆。
 /// 一个已连接的会话一颗气泡，竖着排在右缘，颜色取自这台主机在首页卡片上的颜色。
-/// 手势：单击最小化整个程序，双击切到这台主机的画面，右键弹出功能面板，按住拖动换位置。
+/// 手势：单击 / 双击 / 右键各绑定一个可配置动作（全局设置里选），按住拖动换位置。
 /// 面板里固定三个按钮「全屏 / 恢复 / 最小化」。
 ///
 /// 为什么是一个独立窗口而不是主窗口里的元素：主窗口里内嵌的 RDP 控件是 HwndHost
@@ -18,13 +18,16 @@ namespace RemoteDesk.App.Views;
 /// </summary>
 public partial class FullscreenBubble : Window
 {
-    /// <summary>气泡直径（DIP）。露出屏幕的那一半是它的半径，直径 30 ≈ 1 厘米，露出约 0.4 厘米。</summary>
-    public const double Diameter = 30;
+    /// <summary>默认气泡直径（DIP）。三档（小 30 / 中 36 / 大 42）在「全局设置」里选。</summary>
+    public const double DefaultDiameter = 30;
 
-    private const double Radius = Diameter / 2;
+    /// <summary>本颗气泡的直径（DIP）。露出屏幕的那一半是它的半径。</summary>
+    public double Diameter { get; private set; } = DefaultDiameter;
+
+    private double Radius => Diameter / 2;
 
     /// <summary>收起时窗口宽度 = 半径，形状再向右多伸出半径，正好被窗口边缘裁成半圆。</summary>
-    private const double BubbleWidth = Radius;
+    private double BubbleWidth => Radius;
 
     private Rect _screen = new(0, 0, 1920, 1080);
     private bool _onRight = true;
@@ -35,6 +38,24 @@ public partial class FullscreenBubble : Window
     private Point _dragOrigin;
     private double _dragLeft;
     private double _dragTop;
+
+    // ================= 手势轨迹（诊断） =================
+    // 自检里的合成鼠标偶发不生效（344->344），靠这条轨迹区分
+    // 「按下/移动没送达气泡」和「送达但松手被弹回」。
+    private readonly System.Text.StringBuilder _gestureTrace = new();
+
+    /// <summary>诊断用：本次进程内气泡手势的轨迹（按下/移动/抬起时的 Top）。</summary>
+    internal string GestureTrace => _gestureTrace.ToString();
+
+    private void TraceGesture(string stage)
+    {
+        if (_gestureTrace.Length > 400)
+        {
+            _gestureTrace.Clear();
+        }
+
+        _gestureTrace.Append($"{stage}{Top:0} ");
+    }
 
     /// <summary>左键按下中（可能演变成拖动 / 单击）。</summary>
     private bool _pressed;
@@ -49,6 +70,9 @@ public partial class FullscreenBubble : Window
 
     /// <summary>气泡底色，默认是原来的深蓝黑；接上主机后换成这台主机在首页卡片上的颜色。</summary>
     private Color _baseColor = Color.FromRgb(0x10, 0x17, 0x1F);
+
+    /// <summary>气泡边框颜色（全局设置里可自定义，默认白）。</summary>
+    private Color _borderColor = Colors.White;
 
     /// <summary>是否是「当前正在显示」的那台主机：是的话白边更实、更粗。</summary>
     private bool _isActive = true;
@@ -79,17 +103,8 @@ public partial class FullscreenBubble : Window
     /// <summary>面板里点了「全屏」：进入全屏（铺满整块屏幕）。</summary>
     public event EventHandler? FullscreenRequested;
 
-    /// <summary>面板里点了「最小化」，或者单击了气泡本身：把主窗口收到任务栏，会话不断。</summary>
+    /// <summary>面板里点了「最小化」：把主窗口收到任务栏，会话不断。</summary>
     public event EventHandler? MinimizeRequested;
-
-    /// <summary>单击（短按）：最小化主窗口。</summary>
-    public event EventHandler? ClickRequested;
-
-    /// <summary>右键：弹出这颗气泡的功能面板（由主窗口决定是否先切到这台主机）。</summary>
-    public event EventHandler? MenuRequested;
-
-    /// <summary>快速双击：切换到这台主机的画面。</summary>
-    public event EventHandler? SwitchRequested;
 
     /// <summary>拖动松手：位置变了，主窗口要把整串气泡重新排一遍并记住。</summary>
     public event EventHandler? PositionChanged;
@@ -101,6 +116,28 @@ public partial class FullscreenBubble : Window
     public event EventHandler<Size>? ResolutionChosen;
 
     public event EventHandler<int>? ColorDepthChosen;
+
+    /// <summary>手势触发了可配置动作：统一交给主窗口分派，气泡自己不决定做什么。</summary>
+    public event EventHandler<BubbleAction>? ActionRequested;
+
+    /// <summary>三种手势绑定的动作（全局设置里选），None = 这个手势不做事。</summary>
+    public BubbleAction ClickAction { get; set; } = BubbleAction.Minimize;
+
+    public BubbleAction DoubleClickAction { get; set; } = BubbleAction.Switch;
+
+    public BubbleAction RightClickAction { get; set; } = BubbleAction.Menu;
+
+    /// <summary>悬停多久弹功能面板（毫秒，0 = 不自动弹）。主窗口从 ui.json 灌进来。</summary>
+    public int HoverDelayMs { get; set; } = 1500;
+
+    /// <summary>None 不往外抛，其余动作一律交给主窗口。</summary>
+    private void RaiseAction(BubbleAction action)
+    {
+        if (action != BubbleAction.None)
+        {
+            ActionRequested?.Invoke(this, action);
+        }
+    }
 
     public bool OnRight => _onRight;
 
@@ -122,6 +159,19 @@ public partial class FullscreenBubble : Window
         Reposition();
     }
 
+    /// <summary>换档气泡大小（30 / 36 / 42，其余值回默认档）。位置在换档后重算。</summary>
+    public void SetDiameter(double diameter)
+    {
+        var d = diameter is 30 or 36 or 42 ? diameter : DefaultDiameter;
+        if (Diameter == d)
+        {
+            return;
+        }
+
+        Diameter = d;
+        Reposition();
+    }
+
     private void Reposition()
     {
         Width = BubbleWidth;
@@ -131,6 +181,7 @@ public partial class FullscreenBubble : Window
         // 于是看着就是一个贴着边缘的半圆。
         Bubble.Width = Width + Radius;
         Bubble.Height = Diameter;
+        Bubble.CornerRadius = new CornerRadius(Radius);
 
         var centerY = _screen.Top + _topRatio * _screen.Height;
         Top = Math.Clamp(centerY - Height / 2, _screen.Top, Math.Max(_screen.Top, _screen.Bottom - Height));
@@ -164,18 +215,22 @@ public partial class FullscreenBubble : Window
     // ================= 外观：主机名 + 卡片底色 =================
 
     /// <summary>
-    /// 绑到一台主机：面板标题、提示语用主机名，气泡底色用这台主机在首页九宫格上的卡片色，
+    /// 绑到一台主机：面板标题用主机名，气泡底色用这台主机在首页九宫格上的卡片色，
     /// 这样右侧一串气泡一眼就能和首页贴片对上号。
+    /// 不设 ToolTip：悬停时不再弹出那行白色说明文字。
     /// </summary>
     public void SetHost(string title, string colorHex)
     {
         HostTitle = title;
         PanelTitle.Text = title;
-        Bubble.ToolTip = $"{title} · 单击最小化，双击切换，右键设置，按住可拖动";
         SetBaseColor(ParseHex(colorHex, _baseColor));
     }
 
     public string HostTitle { get; private set; } = string.Empty;
+
+    /// <summary>诊断用：可见性、置顶与当前位置（DIP），供主窗口写进落盘日志远程取证。</summary>
+    internal string StateForDiagnostics =>
+        $"visible={IsVisible} topmost={Topmost} at=({Left:0},{Top:0}) {ActualWidth:0}x{ActualHeight:0}";
 
     public void SetBaseColor(Color color)
     {
@@ -186,6 +241,40 @@ public partial class FullscreenBubble : Window
 
         _baseColor = color;
         ApplySurface();
+    }
+
+    /// <summary>换气泡边框颜色（#RRGGBB，空串/非法 = 默认白）。全局设置里改，所有气泡一起换。</summary>
+    public void SetBorderColor(string? hex)
+    {
+        var raw = hex?.Trim().TrimStart('#');
+        var color = raw is { Length: 6 }
+            ? TryParseRgb(raw, out var rgb) ? rgb : Colors.White
+            : Colors.White;
+
+        if (_borderColor == color)
+        {
+            return;
+        }
+
+        _borderColor = color;
+        ApplySurface();
+    }
+
+    private static bool TryParseRgb(string raw, out Color color)
+    {
+        try
+        {
+            color = Color.FromRgb(
+                Convert.ToByte(raw[..2], 16),
+                Convert.ToByte(raw[2..4], 16),
+                Convert.ToByte(raw[4..], 16));
+            return true;
+        }
+        catch (Exception)
+        {
+            color = Colors.White;
+            return false;
+        }
     }
 
     /// <summary>标出哪一颗是当前显示的画面：白边加粗并且更实。</summary>
@@ -236,6 +325,8 @@ public partial class FullscreenBubble : Window
     {
         PanelHost.IsOpen = false;
         _clickTimer?.Stop();
+        _hoverOpenTimer?.Stop();
+        _hoverCloseTimer?.Stop();
         _pressed = false;
         _dragging = false;
 
@@ -338,16 +429,20 @@ public partial class FullscreenBubble : Window
             return;
         }
 
-        // 双击的第二下：取消「单击最小化」，直接切到这台主机的画面
+        // 双击的第二下：取消「单击」，执行双击绑定的动作
         if (e.ClickCount >= 2)
         {
             _suppressClick = true;
             _pressed = false;
             _dragging = false;
             _clickTimer?.Stop();
-            PanelHost.IsOpen = false;
+            if (DoubleClickAction != BubbleAction.Menu)
+            {
+                PanelHost.IsOpen = false;
+            }
+
             Bubble.ReleaseMouseCapture();
-            SwitchRequested?.Invoke(this, EventArgs.Empty);
+            RaiseAction(DoubleClickAction);
             e.Handled = true;
             return;
         }
@@ -359,6 +454,7 @@ public partial class FullscreenBubble : Window
         _dragOrigin = CursorInDip();
         _dragLeft = Left;
         _dragTop = Top;
+        TraceGesture("D");
         Bubble.CaptureMouse();
         e.Handled = true;
     }
@@ -385,6 +481,7 @@ public partial class FullscreenBubble : Window
 
         Left = Math.Clamp(_dragLeft + dx, _screen.Left - Radius, _screen.Right - Width);
         Top = Math.Clamp(_dragTop + dy, _screen.Top, Math.Max(_screen.Top, _screen.Bottom - Height));
+        TraceGesture("M");
     }
 
     private void OnBubbleMouseUp(object sender, MouseButtonEventArgs e)
@@ -417,7 +514,7 @@ public partial class FullscreenBubble : Window
 
         if (!_moved)
         {
-            // 短按：先等一个双击判定时间，确认没有第二下才最小化
+            // 短按：先等一个双击判定时间，确认没有第二下才执行单击绑定的动作
             StartClickTimer();
             return;
         }
@@ -426,6 +523,7 @@ public partial class FullscreenBubble : Window
         _onRight = Left + Width / 2 >= _screen.Left + _screen.Width / 2;
         _topRatio = Math.Clamp(
             (Top + Height / 2 - _screen.Top) / Math.Max(1, _screen.Height), 0.02, 0.98);
+        TraceGesture("U");
         Reposition();
 
         // 一串气泡是排在一起的：告诉主窗口「我挪了」，由它把整串重排并落盘
@@ -433,45 +531,57 @@ public partial class FullscreenBubble : Window
     }
 
     /// <summary>
-    /// 右键：弹出这颗气泡的功能面板；面板开着时右键就是收起（右键 = 开 / 关开关）。
-    /// 顺手把「待判定的单击」掐掉——否则左手刚单击完、右手马上右键，面板刚弹出就被最小化了。
+    /// 右键：执行右键绑定的动作。默认仍是弹功能面板，这时保留原来的防抖逻辑
+    /// （面板已开就别关、刚被收起也别立刻弹回来）；换成别的动作就直接执行。
+    /// 顺手把「待判定的单击」掐掉——否则左手刚单击完、右手马上右键会互相打架。
     /// </summary>
     private void OnBubbleMouseRightUp(object sender, MouseButtonEventArgs e)
     {
         _clickTimer?.Stop();
         e.Handled = true;
 
-        // 面板还开着：直接收起
-        if (PanelHost.IsOpen)
-        {
-            PanelHost.IsOpen = false;
-            return;
-        }
-
-        // 面板在这一次按下的过程中被 Popup 自己关掉了（右键落在气泡上等于点了外面），
-        // 这一次就该是「收起」，别再弹回来
-        var justClosed = _panelClosedAt != 0
-                         && Environment.TickCount64 - _panelClosedAt < PanelJustClosedWindow;
-        _panelClosedAt = 0;
-
-        if (justClosed)
+        var action = RightClickAction;
+        if (action == BubbleAction.None)
         {
             return;
         }
 
-        MenuRequested?.Invoke(this, EventArgs.Empty);
+        if (action == BubbleAction.Menu)
+        {
+            // 面板开着（多半是悬停弹的）：保持打开
+            if (PanelHost.IsOpen)
+            {
+                return;
+            }
+
+            // 面板在极近时间内刚被程序收起（右键连点保护），别立刻又弹回去
+            var justClosed = _panelClosedAt != 0
+                             && Environment.TickCount64 - _panelClosedAt < PanelJustClosedWindow;
+            _panelClosedAt = 0;
+
+            if (justClosed)
+            {
+                return;
+            }
+        }
+
+        RaiseAction(action);
     }
 
     // ================= 手势计时器：单击 =================
     // 三种左键手势：
-    //   双击 → 切到这台主机的画面
+    //   双击 → 执行双击绑定的动作
     //   按住拖动 → 换位置（松手吸回最近的边）
-    //   单击（短按后松开）→ 最小化整个程序，但要先等一个双击判定时间，
-    //                        否则双击的第一下就把窗口最小化了，第二下根本落不到气泡上。
-    // 右键 → 弹功能面板，不需要计时。
+    //   单击（短按后松开）→ 执行单击绑定的动作，但要先等一个双击判定时间，
+    //                        否则双击的第一下就动了，第二下根本落不到气泡上。
 
     private void StartClickTimer()
     {
+        if (ClickAction == BubbleAction.None)
+        {
+            return;
+        }
+
         if (_clickTimer is null)
         {
             _clickTimer = new DispatcherTimer
@@ -482,7 +592,7 @@ public partial class FullscreenBubble : Window
             _clickTimer.Tick += (_, _) =>
             {
                 _clickTimer?.Stop();
-                ClickRequested?.Invoke(this, EventArgs.Empty);
+                RaiseAction(ClickAction);
             };
         }
 
@@ -500,6 +610,12 @@ public partial class FullscreenBubble : Window
             return;
         }
 
+        OpenPanel();
+    }
+
+    /// <summary>弹出功能面板（右键与悬停共用），不切换当前会话。</summary>
+    private void OpenPanel()
+    {
         PanelHost.Placement = _onRight ? PlacementMode.Left : PlacementMode.Right;
         PanelHost.HorizontalOffset = _onRight ? -6 : 6;
         PanelHost.VerticalOffset = 0;
@@ -513,6 +629,80 @@ public partial class FullscreenBubble : Window
         {
             _ = RefreshLatencyAsync();
         }
+    }
+
+    // ================= 悬停弹面板 =================
+    // 悬停时长在「全局设置」里配（HoverDelayMs），0 = 关掉悬停弹出；移开 ~1/2 秒收起。
+    // 按下/拖动期间不弹，避免拖动途中面板闪出来。
+
+    private const int HoverCloseDelayMs = 450;
+
+    private DispatcherTimer? _hoverOpenTimer;
+    private DispatcherTimer? _hoverCloseTimer;
+
+    private DispatcherTimer HoverTimer(int delayMs, Action onTick)
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(delayMs) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            onTick();
+        };
+        return t;
+    }
+
+    private void OnBubbleMouseEnter(object sender, MouseEventArgs e)
+    {
+        _hoverCloseTimer?.Stop();
+        _hoverOpenTimer?.Stop();
+
+        var delay = Math.Clamp(HoverDelayMs, 0, 10000);
+        if (delay <= 0 || _pressed || _dragging || PanelHost.IsOpen)
+        {
+            return;
+        }
+
+        _hoverOpenTimer = HoverTimer(delay, () =>
+        {
+            // 计时期间可能已经按下去开始拖了，别弹
+            if (!_pressed && !_dragging && !PanelHost.IsOpen)
+            {
+                OpenPanel();
+            }
+        });
+        _hoverOpenTimer.Start();
+    }
+
+    private void OnBubbleMouseLeave(object sender, MouseEventArgs e)
+    {
+        _hoverOpenTimer?.Stop();
+
+        if (!PanelHost.IsOpen)
+        {
+            return;
+        }
+
+        ScheduleHoverClose();
+    }
+
+    private void OnPanelMouseEnter(object sender, MouseEventArgs e)
+        => _hoverCloseTimer?.Stop();
+
+    private void OnPanelMouseLeave(object sender, MouseEventArgs e)
+        => ScheduleHoverClose();
+
+    private void ScheduleHoverClose()
+    {
+        _hoverCloseTimer?.Stop();
+        _hoverCloseTimer = HoverTimer(HoverCloseDelayMs, () =>
+        {
+            // 等待期间又被打开（右键）就不抢：交给右键自己管
+            if (PanelHost.IsOpen && !_pressed && !_dragging)
+            {
+                PanelHost.IsOpen = false;
+            }
+        });
+        _hoverCloseTimer.Start();
     }
 
     public void ClosePanel() => PanelHost.IsOpen = false;
@@ -541,17 +731,15 @@ public partial class FullscreenBubble : Window
         Mark(ChipDepth32, depth == 32);
     }
 
-    public void Note(string text) => PanelHint.Text = text;
-
     /// <summary>
-    /// 面板底部那行手势提示。热键可自定义，所以这段文字不能在 XAML 里写死，
-    /// 改完设置由主窗口调一次刷回来。
+    /// 面板底部原本有一行「手势提示 / 操作反馈」，现已整体去掉：悬停时不出现任何说明文字。
+    /// 保留这个方法是为了不改动主窗口里那几处「分辨率、色深已生效」的调用点；
+    /// 生效状态由面板里按钮的高亮和画面本身体现。
     /// </summary>
-    public void SetGestureHint(string? minimizeHotkey)
-    {
-        var hotkey = string.IsNullOrWhiteSpace(minimizeHotkey) ? "热键" : minimizeHotkey;
-        PanelHint.Text = $"单击最小化 · 双击切换主机 · 右键打开设置 · {hotkey} 收起 / 恢复";
-    }
+    public void Note(string text) { _ = text; }
+
+    /// <summary>提示行已取消，保留空实现供主窗口在热键变更后调用。</summary>
+    public void SetGestureHint(string? minimizeHotkey) { _ = minimizeHotkey; }
 
     // ================= 透明度 =================
 
@@ -589,7 +777,7 @@ public partial class FullscreenBubble : Window
         // 当前显示的那颗白边更实更粗，一眼能看出点哪颗是现在这块屏
         var edgeBase = _isActive ? 0xE6 : 0x59;
         var edge = (byte)Math.Clamp(Math.Round(edgeBase * (_surfaceOpacity / 0.5)), 0x1C, 0xFF);
-        Bubble.BorderBrush = new SolidColorBrush(Color.FromArgb(edge, 0xFF, 0xFF, 0xFF));
+        Bubble.BorderBrush = new SolidColorBrush(Color.FromArgb(edge, _borderColor.R, _borderColor.G, _borderColor.B));
         Bubble.BorderThickness = new Thickness(_isActive ? 2 : 1);
     }
 

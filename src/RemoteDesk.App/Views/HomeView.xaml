@@ -70,6 +70,11 @@
                                     <MenuItem Header="连接" Click="OnMenuConnect" />
                                     <MenuItem Header="最大化连接" Click="OnMenuConnectMaximized" />
                                     <Separator />
+                                    <MenuItem Header="测试连通性" Click="OnMenuTest"
+                                              ToolTip="只探「本机 → 代理 → 目标 3389」的通路，不发起 RDP 连接" />
+                                    <MenuItem Header="编辑" Click="OnMenuEdit"
+                                              ToolTip="在「配置」标签页里打开这台主机的设置" />
+                                    <Separator />
                                     <MenuItem Header="卡片颜色">
                                         <MenuItem Header="自动（按主机随机）" Tag="" Click="OnMenuCardColor" />
                                         <Separator />

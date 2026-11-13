@@ -17,11 +17,12 @@ v<大版本>.<月>.<日><同日序号>
 
 ## 构建与发布环境
 
-- .NET SDK 在 `D:\dotnet`，PATH 里的 `C:\Program Files\dotnet` 只有运行时。
-  必须用绝对路径：`/d/dotnet/dotnet.exe build RemoteDesk.sln -c Release`
+- .NET SDK：`D:\dotnet` 已不存在（2026-11-13 失效），`C:\Program Files\dotnet` 现为完整
+  SDK（10.0.403），直接用 PATH 里的 `dotnet` 即可：`dotnet build RemoteDesk.sln -c Release`
 - 发布统一**依赖框架（framework-dependent）**模式，不带运行时：
-  `/d/dotnet/dotnet.exe publish src/RemoteDesk.App -c Release -o publish`
-- `publish.zip` 不入库（`.gitignore` 只忽略 `publish/` 目录），作为 Gitea release 附件分发。
+  `dotnet publish src/RemoteDesk.App -c Release -o publish`
+- 分发包：`publish/RemoteDeskQR-<版本号>.zip`（2026-11-13 定，原名 publish.zip 已弃用），
+  不入库（`.gitignore` 忽略 `publish/` 目录），作为 Gitea release 附件分发。
 - Git 身份是**仓库级**配置：`qiao / qiao.dun@139.com`（全局未配）。
 
 ## 已解决的关键坑（改代码时别踩回去）
@@ -41,4 +42,7 @@ v<大版本>.<月>.<日><同日序号>
 ## 用户偏好
 
 - 不做变异测试；全量回归前必须先问。
+- **每次代码改动完成后，自动发布 + 打包**（2026-11-13 定）：改完代码就 `dotnet publish`
+  → 打 `RemoteDeskQR-<版本号>.zip`，不必等用户开口；版本号按当天序号顺延。
+  不做反复复测（用户自会反馈问题）。
 - 沟通用中文，简洁直接，不必反复确认。

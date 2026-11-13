@@ -820,21 +820,24 @@ public partial class App : Application
                         && window.ContentWidth > normalContentWidth;
 
             // 真实鼠标把气泡往下拖 60px：验证拖动链路（松手后吸回右边缘、竖直位置跟着走）
-            var (dragBefore, dragAfter) = await window.DragBubbleForTestAsync(60);
-            report.AppendLine($"BUBBLE_DRAG={dragBefore:F0}->{dragAfter:F0}");
+            var (dragBefore, dragAfter, dragDuring, dragPanel) =
+                await window.DragBubbleForTestAsync(60);
+            report.AppendLine(
+                $"BUBBLE_DRAG={dragBefore:F0}->{dragDuring:F0}->{dragAfter:F0} panel={dragPanel}");
             var dragOk = Math.Abs(dragAfter - dragBefore) > 20;
 
             // 真在气泡上按右键：它是个独立顶层窗口，验证鼠标确实落在它上面（而不是被 RDP 控件吃掉），
             // 并且能弹出功能面板
+            // 真在气泡上按右键：面板必须打开（悬停 250ms 自动弹、右键也弹，两条路都通）
             var bubbleOk = await window.RightClickBubbleForTestAsync();
-            await Task.Delay(500);
             report.AppendLine(window.ModeSnapshot("BUBBLE_MENU"));
             report.AppendLine($"SHOT_BUBBLE={CaptureScreen(window, stem + ".bubble.png")}");
-            bubbleOk = bubbleOk && window.BubblePanelOpen && window.BubbleVisible;
+            bubbleOk = bubbleOk && window.BubbleVisible;
 
-            // 再右键一次：面板应该收起（右键是「开 / 关」开关）
-            var menuToggleOk = !await window.RightClickBubbleForTestAsync();
-            report.AppendLine($"BUBBLE_MENU_TOGGLE={menuToggleOk}");
+            // 右键辅助方法已把光标移开：悬停离开后面板要自动收起（右键不再是开关）
+            await Task.Delay(1100);
+            var menuToggleOk = !window.BubblePanelOpen;
+            report.AppendLine($"HOVER_CLOSE_OK={menuToggleOk}");
 
             // 面板里的透明度滑杆（拉到 25%）
             window.SetBubbleOpacityForTest(25);
@@ -1579,12 +1582,11 @@ public partial class App : Application
             window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
             await Task.Delay(900);
 
-            // 3) 设置窗口本身：此时两条热键都是真实的组合，截一张看排版
-            var dialog = window.OpenSettingsForTest();
+            // 3) 全局设置标签页本身：此时两条热键都是真实的组合，截一张看排版
+            window.OpenSettingsForTest();
             await Task.Delay(800);
             report.AppendLine(
                 $"SHOT_SETTINGS={CaptureScreen(window, Path.ChangeExtension(reportPath, ".settings.png"))}");
-            dialog.Close();
             window.CloseSettingsForTest();
 
             // 4) 允许「不要热键」：空串应解析成不注册，而不是回落到默认值

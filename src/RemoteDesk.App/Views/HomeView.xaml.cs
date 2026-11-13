@@ -33,6 +33,12 @@ public partial class HomeView : UserControl
     /// <summary>「最大化连接」：连接后直接切到最大化布局。</summary>
     public event EventHandler<ConnectionProfile>? ConnectMaximizedRequested;
 
+    /// <summary>右键菜单「测试连通性」：只探通路，不发起 RDP 连接。</summary>
+    public event EventHandler<ConnectionProfile>? TestRequested;
+
+    /// <summary>右键菜单「编辑」：在配置页打开这台主机。</summary>
+    public event EventHandler<ConnectionProfile>? EditRequested;
+
     /// <summary>要求断开某台主机。</summary>
     public event EventHandler<ConnectionProfile>? DisconnectRequested;
 
@@ -146,6 +152,22 @@ public partial class HomeView : UserControl
         if (MenuProfile(sender) is { } profile)
         {
             ConnectMaximizedRequested?.Invoke(this, profile);
+        }
+    }
+
+    private void OnMenuTest(object sender, RoutedEventArgs e)
+    {
+        if (MenuProfile(sender) is { } profile)
+        {
+            TestRequested?.Invoke(this, profile);
+        }
+    }
+
+    private void OnMenuEdit(object sender, RoutedEventArgs e)
+    {
+        if (MenuProfile(sender) is { } profile)
+        {
+            EditRequested?.Invoke(this, profile);
         }
     }
 

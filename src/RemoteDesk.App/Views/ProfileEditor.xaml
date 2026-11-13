@@ -8,6 +8,11 @@
         这里的样式是局部覆盖：只作用于本页的 TabControl / TabItem，主窗口那套自绘标签不受影响。
     -->
     <UserControl.Resources>
+        <!-- 设置页输入框：紧凑高度（上下内边距 3 → 1） -->
+        <Style TargetType="TextBox" BasedOn="{StaticResource CompactTextBox}" />
+        <Style TargetType="PasswordBox" BasedOn="{StaticResource CompactPasswordBox}" />
+        <Style TargetType="ComboBox" BasedOn="{StaticResource CompactComboBox}" />
+
         <Style TargetType="TabControl">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -139,7 +144,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" FontSize="11" VerticalAlignment="Center"
-                                       Foreground="{StaticResource SubTextBrush}" FontFamily="Consolas">
+                                       Foreground="{StaticResource SubTextBrush}">
                                 <Run Text="凭据条目：" />
                                 <Run Text="{Binding SelectedProfile.CredentialTarget, Mode=OneWay}" />
                             </TextBlock>
@@ -161,12 +166,40 @@
             <TabItem Header="代理">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
-                        <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
-                        <ComboBox Width="440" HorizontalAlignment="Left"
-                                  ItemsSource="{Binding ProxyTypeOptions}"
-                                  DisplayMemberPath="Label"
-                                  SelectedValuePath="Value"
-                                  SelectedValue="{Binding SelectedProfile.Proxy.Type, Mode=TwoWay}" />
+                        <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" />
+                        <ComboBox x:Name="ProxySourceBox" Width="440" HorizontalAlignment="Left"
+                                  SelectionChanged="OnProxySourceChanged">
+                            <ComboBoxItem Content="自定义代理配置" Tag="custom" />
+                            <ComboBoxItem Content="使用全局代理" Tag="global" />
+                        </ComboBox>
+                        <TextBlock x:Name="GlobalProxyHint" Style="{StaticResource Hint}"
+                                   MaxWidth="440" HorizontalAlignment="Left" Margin="0,6,0,0"
+                                   Text="连接、测连通、系统 mstsc 打开都走下面这份全局代理；要改配置请到顶栏「全局设置」。"
+                                   Visibility="Collapsed" />
+
+                        <!-- 主机走全局代理时：只读展示全局代理配置，改要去「全局设置」 -->
+                        <Border x:Name="GlobalProxyPanel" Background="#F7F9FC"
+                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                CornerRadius="6" Padding="12,10" Margin="0,10,0,0"
+                                Width="440" HorizontalAlignment="Left" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="全局代理配置（只读，在「全局设置」里修改）"
+                                           FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" />
+                                <TextBlock x:Name="GlobalProxyTypeText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyAddressText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyAccountText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyRemoteDnsText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyTimeoutText" FontSize="12" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel x:Name="CustomProxyPanel" Margin="0,10,0,0">
+                            <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
+                            <ComboBox Width="440" HorizontalAlignment="Left"
+                                      ItemsSource="{Binding ProxyTypeOptions}"
+                                      DisplayMemberPath="Label"
+                                      SelectedValuePath="Value"
+                                      SelectedValue="{Binding SelectedProfile.Proxy.Type, Mode=TwoWay}" />
 
                         <Grid IsEnabled="{Binding SelectedProfile.Proxy.IsProxyEnabled}" Margin="0,10,0,0">
                             <StackPanel>
@@ -210,6 +243,7 @@
                                          Text="{Binding SelectedProfile.Proxy.ConnectTimeoutSeconds}" />
                             </StackPanel>
                         </Grid>
+                        </StackPanel>
 
                         <Border Background="#F7F9FC" BorderBrush="{StaticResource LineBrush}"
                                 BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0"

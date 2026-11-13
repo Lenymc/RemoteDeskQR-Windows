@@ -1,10 +1,12 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using RemoteDesk.Core.Models;
 
 namespace RemoteDesk.App;
 
 /// <summary>
-/// 界面状态：侧栏宽度、悬浮气泡位置/透明度、主窗口位置与尺寸。
+/// 界面状态：侧栏宽度、悬浮气泡位置/透明度、主窗口位置与尺寸、全局代理。
 /// 与连接配置分开存，避免把纯外观偏好混进 profiles.json。
 /// 文件：%APPDATA%\RemoteDesk\ui.json。读写失败一律静默降级，不影响启动。
 /// </summary>
@@ -14,14 +16,57 @@ internal sealed class UiState
 
     public double SidebarWidth { get; set; } = DefaultSidebarWidth;
 
-    /// <summary>全屏气泡贴哪条边（默认右边）。</summary>
+    /// <summary>全屏气泡贴哪条边（默认右边）。只作为新气泡的默认值。</summary>
     public bool BubbleOnLeft { get; set; }
 
-    /// <summary>全屏气泡竖直位置，按屏幕高度的比例存，换显示器也能落在相对位置。</summary>
+    /// <summary>全屏气泡竖直位置，按屏幕高度的比例存，换显示器也能落在相对位置。
+    /// 只作为新气泡（没拖过）的默认值；拖过的气泡各自记住自己的位置。</summary>
     public double BubbleTopRatio { get; set; } = 0.5;
+
+    /// <summary>气泡直径（DIP）：小 30 / 中 36 / 大 42，在「全局设置」里选。</summary>
+    public double BubbleDiameter { get; set; } = 30;
+
+    /// <summary>气泡边框颜色（#RRGGBB）。空串 = 默认白。在「全局设置」里选。</summary>
+    public string BubbleBorderColorHex { get; set; } = string.Empty;
+
+    /// <summary>边框颜色最近使用记录（#RRGGBB，空串 = 默认白），最新在前、去重、最多 6 条。
+    /// 「全局设置」的色卡按这份记录动态生成。老版本 ui.json 没有该字段时反序列化为 null，由视图补种子。</summary>
+    public List<string>? BubbleRecentColors { get; set; }
+
+    // ---- 气泡手势 ----
+    // 三个手势各自可配动作，悬停时长单位是毫秒；0 表示「悬停不自动弹面板」。
+    // 默认值等于改造前的行为：单击最小化、双击切主机、右键弹菜单。
+
+    /// <summary>气泡单击（短按）执行的动作。</summary>
+    public BubbleAction BubbleClickAction { get; set; } = BubbleAction.Minimize;
+
+    /// <summary>气泡双击执行的动作。</summary>
+    public BubbleAction BubbleDoubleClickAction { get; set; } = BubbleAction.Switch;
+
+    /// <summary>气泡右键执行的动作。</summary>
+    public BubbleAction BubbleRightClickAction { get; set; } = BubbleAction.Menu;
+
+    /// <summary>悬停多久弹出功能面板（毫秒，0 = 关闭悬停弹出，上限 10000）。</summary>
+    public int BubbleHoverDelayMs { get; set; } = 1500;
+
+    /// <summary>每颗气泡记住自己的竖直位置（key = 主机 Id，value = 高度比例）。
+    /// 多颗气泡互相独立，拖哪颗只有哪颗动。没有记录的用 BubbleTopRatio 兜底。</summary>
+    public Dictionary<string, double> BubbleTopRatios { get; set; } = new();
+
+    /// <summary>每颗气泡记住自己贴哪条边（key = 主机 Id，value = 是否贴左）。
+    /// 没有记录的用 BubbleOnLeft 兜底。</summary>
+    public Dictionary<string, bool> BubbleSides { get; set; } = new();
+
+    public const double DefaultBubbleOpacity = 0.5;
 
     /// <summary>气泡的 alpha 系数（0.1 ~ 1.0，等于 1 - 面板上的透明度），在气泡面板里可调。</summary>
     public double BubbleOpacity { get; set; } = 0.5;
+
+    /// <summary>
+    /// 全局代理：勾了「使用全局代理」的主机都走这一份配置。
+    /// 密码随 ProxySettings 的 DPAPI 逻辑落盘；Type=None 表示全局代理未启用（直连）。
+    /// </summary>
+    public ProxySettings GlobalProxy { get; set; } = new();
 
     // ---- 主窗口位置与尺寸 ----
     // 全部可空：老版本的 ui.json 里没有这几个字段，反序列化后就是 null，
@@ -68,7 +113,18 @@ internal sealed class UiState
             }
 
             var state = JsonSerializer.Deserialize<UiState>(File.ReadAllText(FilePath));
-            return state ?? new UiState();
+            if (state is null)
+            {
+                return new UiState();
+            }
+
+            // 老版本 ui.json 没有 GlobalProxy 字段时反序列化出来可能是 null
+            state.GlobalProxy ??= new ProxySettings();
+
+            // 手改过界的值收敛一下，避免计时器拿到负数或超大数
+            state.BubbleHoverDelayMs = Math.Clamp(state.BubbleHoverDelayMs, 0, 10000);
+
+            return state;
         }
         catch (Exception)
         {

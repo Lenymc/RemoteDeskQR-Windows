@@ -29,12 +29,16 @@ public partial class MainWindow : Window
     /// <summary>启动首页（九宫格）。不可关闭，永远排在第一个标签。</summary>
     private static readonly object HomeTabKey = new();
 
+    /// <summary>全局设置（快捷键 / 全局代理 / 气泡大小）。以标签页打开，不再弹窗。</summary>
+    private static readonly object SettingsTabKey = new();
+
     private readonly MainViewModel _vm = new();
     private readonly Dictionary<ConnectionProfile, SessionTabView> _sessionViews = new();
     private readonly Dictionary<object, TabHeader> _tabHeaders = new();
 
     private ProfileEditor _editor = null!;
     private HomeView _home = null!;
+    private Views.GlobalSettingsView? _settingsView;
     private object _activeKey = ConfigTabKey;
     private readonly UiState _uiState = UiState.Load();
 
@@ -45,7 +49,23 @@ public partial class MainWindow : Window
         DataContext = _vm;
         _vm.Load();
 
+        // 「使用全局代理」的主机在列表/卡片上要显示全局代理摘要，把全局配置挂上去
+        ProxySettings.GlobalFallback = _uiState.GlobalProxy;
+        _uiState.GlobalProxy.PropertyChanged += (_, _) =>
+        {
+            foreach (var profile in _vm.Profiles)
+            {
+                profile.RefreshProxySummary();
+            }
+
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+        };
+
         BuildConfigTab();
+        BuildSettingsTab();
         BuildHomeTab();
 
         // 左栏换一台主机，配置页标题就跟着换成「配置 · 主机名」
@@ -58,6 +78,7 @@ public partial class MainWindow : Window
         };
 
         _vm.Log(TunnelLogLevel.Info, "就绪。左侧选会话，点「连接」即可在右侧标签页里打开桌面。");
+
         UpdateShellState();
 
         // 还没连任何主机：最大化/全屏先禁用，连上之后由会话状态变化打开
@@ -256,9 +277,6 @@ public partial class MainWindow : Window
     /// 颜色取自该主机在首页九宫格上的卡片色，双击某颗就切到那台主机的画面。
     /// </summary>
     private readonly Dictionary<ConnectionProfile, FullscreenBubble> _bubbles = new();
-
-    /// <summary>两颗气泡之间的竖直间距。</summary>
-    private const double BubbleGap = 8;
 
     /// <summary>当前显示的那台主机的气泡；没有（首页/配置页）就是 null。</summary>
     private FullscreenBubble? ActiveBubble =>
@@ -800,6 +818,7 @@ public partial class MainWindow : Window
         if (!wanted)
         {
             HideBubble(save: true);
+            LogBubbleDiagnostics();
             return;
         }
 
@@ -809,6 +828,8 @@ public partial class MainWindow : Window
             var connected = _sessionViews.TryGetValue(profile, out var view)
                             && view.Session is { State: RemoteSessionState.Connected };
 
+            bubble.SetDiameter(_uiState.BubbleDiameter);
+            bubble.SetBorderColor(_uiState.BubbleBorderColorHex);
             bubble.SetOpacity(_uiState.BubbleOpacity);
             bubble.SetHost(profile.DisplayTitle, profile.CardColorHex);
             bubble.SetActive(isActive);
@@ -840,7 +861,11 @@ public partial class MainWindow : Window
         }
 
         // 模式刚切换完，内容区尺寸还没最终落定，等一帧再校一次位置
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RepositionBubble));
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            RepositionBubble();
+            LogBubbleDiagnostics();
+        }));
     }
 
     /// <summary>每个已开的会话配一颗气泡；建过就复用，状态（颜色/是否当前）由调用方刷。</summary>
@@ -864,9 +889,7 @@ public partial class MainWindow : Window
         // 每颗气泡探自己的主机，圆点颜色才代表自己那条链路
         bubble.LatencyProbe = () => ProbeLatencyAsync(profile);
 
-        bubble.ClickRequested += (_, _) => MinimizeMainWindow();
-        bubble.MenuRequested += (_, _) => OnBubbleMenu(profile);
-        bubble.SwitchRequested += (_, _) => OnBubbleSwitch(profile);
+        bubble.ActionRequested += (_, action) => ExecuteBubbleAction(profile, action);
         bubble.PositionChanged += (_, _) => OnBubbleMoved(profile);
         bubble.RestoreRequested += (_, _) => RestoreToNormal();
         bubble.FullscreenRequested += (_, _) => EnterFullscreen();
@@ -889,11 +912,64 @@ public partial class MainWindow : Window
             }
         };
 
+        bubble.SetDiameter(_uiState.BubbleDiameter);
+        bubble.SetBorderColor(_uiState.BubbleBorderColorHex);
         bubble.SetOpacity(_uiState.BubbleOpacity);
         bubble.SetHost(profile.DisplayTitle, profile.CardColorHex);
         bubble.SetGestureHint(_minimizeHotkey?.ToString());
+        ApplyGestureSettingsTo(bubble);
 
         return bubble;
+    }
+
+    /// <summary>把 ui.json 里的手势 / 悬停配置灌进一颗气泡。</summary>
+    private void ApplyGestureSettingsTo(FullscreenBubble bubble)
+    {
+        bubble.ClickAction = _uiState.BubbleClickAction;
+        bubble.DoubleClickAction = _uiState.BubbleDoubleClickAction;
+        bubble.RightClickAction = _uiState.BubbleRightClickAction;
+        bubble.HoverDelayMs = _uiState.BubbleHoverDelayMs;
+    }
+
+    /// <summary>配置改了：所有气泡一起生效，不用重开标签页。</summary>
+    private void ApplyGestureSettingsToAll()
+    {
+        foreach (var bubble in _bubbles.Values)
+        {
+            ApplyGestureSettingsTo(bubble);
+        }
+    }
+
+    /// <summary>气泡手势的统一分派点：与主机相关的动作（切换 / 菜单 / 全屏）要带上这颗气泡的 profile。</summary>
+    private void ExecuteBubbleAction(ConnectionProfile profile, BubbleAction action)
+    {
+        switch (action)
+        {
+            case BubbleAction.Minimize:
+                MinimizeMainWindow();
+                break;
+            case BubbleAction.Restore:
+                RestoreToNormal();
+                break;
+            case BubbleAction.ToggleMinimize:
+                ToggleMinimizeViaHotkey();
+                break;
+            case BubbleAction.Switch:
+                OnBubbleSwitch(profile);
+                break;
+            case BubbleAction.Menu:
+                OnBubbleMenu(profile);
+                break;
+            case BubbleAction.Fullscreen:
+                // 不是当前显示的那台先切过去，否则全屏会落在别的会话上
+                if (!Equals(_activeKey, profile) && _sessionViews.ContainsKey(profile))
+                {
+                    Activate(profile);
+                }
+
+                EnterFullscreen();
+                break;
+        }
     }
 
     /// <summary>会话已经关掉的气泡：收起来并从字典里摘掉。</summary>
@@ -912,25 +988,29 @@ public partial class MainWindow : Window
     }
 
     /// <summary>右侧那串气泡，顺序跟侧栏 / 首页一致。</summary>
-    private List<FullscreenBubble> OrderedBubbles()
+    private List<FullscreenBubble> OrderedBubbles() =>
+        OrderedBubblesWithProfiles().Select(p => p.Bubble).ToList();
+
+    /// <summary>同上，但把主机配置一起带上：布局与记忆位置都要按主机 Id 存取。</summary>
+    private List<(ConnectionProfile Profile, FullscreenBubble Bubble)> OrderedBubblesWithProfiles()
     {
-        var ordered = new List<FullscreenBubble>();
+        var ordered = new List<(ConnectionProfile, FullscreenBubble)>();
         var seen = new HashSet<FullscreenBubble>();
 
         foreach (var profile in _vm.Profiles)
         {
             if (_bubbles.TryGetValue(profile, out var bubble) && seen.Add(bubble))
             {
-                ordered.Add(bubble);
+                ordered.Add((profile, bubble));
             }
         }
 
         // 理论上不会有落在 Profiles 之外的，兜一下免得气泡看不见
-        foreach (var bubble in _bubbles.Values)
+        foreach (var (profile, bubble) in _bubbles)
         {
             if (seen.Add(bubble))
             {
-                ordered.Add(bubble);
+                ordered.Add((profile, bubble));
             }
         }
 
@@ -938,36 +1018,23 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 把这一串气泡按「整串居中在记住的比例位置」排好：颗数变了、屏幕变了都调它。
-    /// 整串放不下时会整体夹回内容区，不会露出半颗。
+    /// 每颗气泡各自贴在自己的记忆位置上：高度、贴边都按主机 Id 独立读写（ui.json），
+    /// 拖动其中一颗不会影响别的。没拖过的用全局默认位置兜底。
     /// </summary>
     private void LayoutBubbles()
     {
-        var ordered = OrderedBubbles();
-        if (ordered.Count == 0)
-        {
-            return;
-        }
-
         var rect = ContentBounds();
-        var onRight = !_uiState.BubbleOnLeft;
-        var diameter = FullscreenBubble.Diameter;
-        var step = diameter + BubbleGap;
-        var total = ordered.Count * diameter + (ordered.Count - 1) * BubbleGap;
 
-        var anchorY = rect.Top + Math.Clamp(_uiState.BubbleTopRatio, 0.02, 0.98) * rect.Height;
-        var minCenter = rect.Top + total / 2;
-        var maxCenter = rect.Bottom - total / 2;
-
-        var centerY = maxCenter > minCenter
-            ? Math.Clamp(anchorY, minCenter, maxCenter)
-            : rect.Top + rect.Height / 2;
-
-        for (var i = 0; i < ordered.Count; i++)
+        foreach (var (profile, bubble) in OrderedBubblesWithProfiles())
         {
-            var y = centerY - total / 2 + diameter / 2 + i * step;
-            var ratio = (y - rect.Top) / Math.Max(1, rect.Height);
-            ordered[i].Place(rect, onRight, ratio);
+            var onLeft = _uiState.BubbleSides.TryGetValue(profile.Id, out var left)
+                ? left
+                : _uiState.BubbleOnLeft;
+            var ratio = _uiState.BubbleTopRatios.TryGetValue(profile.Id, out var r)
+                ? r
+                : _uiState.BubbleTopRatio;
+
+            bubble.Place(rect, !onLeft, ratio);
         }
     }
 
@@ -1019,7 +1086,7 @@ public partial class MainWindow : Window
         UpdateFloatingBubble();
     }
 
-    /// <summary>某颗气泡被拖动了：换算成整串的锚点位置，重排 + 落盘。</summary>
+    /// <summary>某颗气泡被拖动了：只记这一颗自己的位置与贴边，别的气泡不动。</summary>
     private void OnBubbleMoved(ConnectionProfile profile)
     {
         if (!_bubbles.TryGetValue(profile, out var moved))
@@ -1027,19 +1094,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var ordered = OrderedBubbles();
-        var index = ordered.IndexOf(moved);
-        if (index < 0)
-        {
-            return;
-        }
-
-        var rect = ContentBounds();
-        var stepRatio = (FullscreenBubble.Diameter + BubbleGap) / Math.Max(1, rect.Height);
-        var offset = (index - (ordered.Count - 1) / 2.0) * stepRatio;
-
-        _uiState.BubbleTopRatio = Math.Clamp(moved.TopRatio - offset, 0.02, 0.98);
-        _uiState.BubbleOnLeft = !moved.OnRight;
+        _uiState.BubbleTopRatios[profile.Id] = Math.Clamp(moved.TopRatio, 0.02, 0.98);
+        _uiState.BubbleSides[profile.Id] = !moved.OnRight;
 
         if (!SuppressConfigSave)
         {
@@ -1063,6 +1119,49 @@ public partial class MainWindow : Window
     }
 
     private void RepositionBubble() => LayoutBubbles();
+
+    // ================= 气泡诊断 =================
+    // 「另一台电脑上气泡不见了」这类问题必须远程取证，靠日志区分三种成因：
+    // 活动标签=非会话 → 决策没放行（wanted=false），属预期；
+    // visible=True 但用户看不见 → 分层窗口被环境压住（远控软件置顶悬浮条、
+    // 桌面合成被禁用的 RDP/Server 会话）或被别的窗口遮挡；
+    // at 坐标跑出内容区 → DPI / 多屏换算问题。
+    // 节流：同一行内容 5 秒内不重复，避免布局抖动刷屏。
+
+    private string? _lastBubbleDiag;
+    private DateTime _lastBubbleDiagAt;
+
+    private void LogBubbleDiagnostics()
+    {
+        if (SuppressConfigSave)
+        {
+            return;
+        }
+
+        try
+        {
+            var mode = _fullscreen ? "全屏" : _layoutMaximized ? "最大化" : "常态";
+            var bubbles = OrderedBubbles().Count == 0
+                ? "(无气泡)"
+                : string.Join(" / ", OrderedBubbles().Select(b => $"{b.HostTitle}[{b.StateForDiagnostics}]"));
+            var rect = ContentBounds();
+            var line = $"气泡诊断 mode={mode} 活动标签={(_activeKey is ConnectionProfile ? "会话" : "非会话")} "
+                       + $"颗数={_bubbles.Count} 内容区=({rect.Left:0},{rect.Top:0})-({rect.Right:0},{rect.Bottom:0}) | {bubbles}";
+
+            if (line == _lastBubbleDiag && DateTime.UtcNow - _lastBubbleDiagAt < TimeSpan.FromSeconds(5))
+            {
+                return;
+            }
+
+            _lastBubbleDiag = line;
+            _lastBubbleDiagAt = DateTime.UtcNow;
+            _vm.Log(TunnelLogLevel.Info, line);
+        }
+        catch (Exception)
+        {
+            // 诊断日志自身绝不能影响气泡
+        }
+    }
 
     /// <summary>内容区在屏幕坐标系里的矩形（DIP）。气泡贴着它的右缘。</summary>
     private Rect ContentBounds()
@@ -1124,7 +1223,7 @@ public partial class MainWindow : Window
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var probe = await ConnectivityTester.TestAsync(
-            profile.Proxy, profile.Host, profile.Port, cts.Token);
+            profile.EffectiveProxy, profile.Host, profile.Port, cts.Token);
 
         if (!probe.Success)
         {
@@ -1727,30 +1826,21 @@ public partial class MainWindow : Window
         return ApplyHotkeys();
     }
 
-    /// <summary>自检用：把设置窗口非模态地打开，好用屏幕拷贝拍一张。</summary>
-    internal SettingsDialog? SettingsWindowForTest => _settingsForTest;
-
-    private SettingsDialog? _settingsForTest;
-
-    internal SettingsDialog OpenSettingsForTest()
+    /// <summary>自检用：把「全局设置」标签页非模态地打开，好用屏幕拷贝拍一张。</summary>
+    internal void OpenSettingsForTest()
     {
-        _settingsForTest = new SettingsDialog(_minimizeHotkey, _escapeHotkey) { Owner = this };
-        _settingsForTest.Show();
-        return _settingsForTest;
+        EnsureSettingsTab();
+        Activate(SettingsTabKey);
     }
 
-    internal void CloseSettingsForTest()
-    {
-        _settingsForTest?.Close();
-        _settingsForTest = null;
-    }
+    internal void CloseSettingsForTest() => CloseSettingsTab();
 
     /// <summary>自检用：用真实鼠标把气泡往下拖一段，返回拖动前后的 Top。</summary>
-    internal async Task<(double Before, double After)> DragBubbleForTestAsync(int deltaY)
+    internal async Task<(double Before, double After, double During, bool PanelDuring)> DragBubbleForTestAsync(int deltaY)
     {
         if (ActiveBubble is not { IsVisible: true } bubble)
         {
-            return (0, 0);
+            return (0, 0, 0, false);
         }
 
         var before = bubble.Top;
@@ -1774,11 +1864,15 @@ public partial class MainWindow : Window
             await Task.Delay(30);
         }
 
+        // 抬手前先记录：区分「拖动输入根本没进气泡」和「松手后被重排逻辑弹回」
+        var duringTop = bubble.Top;
+        var panelDuring = bubble.PanelOpen;
+
         mouse_event(MouseLeftUp, 0, 0, 0, UIntPtr.Zero);
         await Task.Delay(300);
         SetCursorPos(origin.X, origin.Y);
 
-        return (before, bubble.Top);
+        return (before, bubble.Top, duringTop, panelDuring);
     }
 
     /// <summary>自检用：气泡面板里选一个分辨率（0×0 = 自适应）。</summary>
@@ -1796,6 +1890,12 @@ public partial class MainWindow : Window
         _home = new HomeView();
         _home.ConnectRequested += async (_, profile) => await ConnectFromHomeAsync(profile, maximize: false);
         _home.ConnectMaximizedRequested += async (_, profile) => await ConnectFromHomeAsync(profile, maximize: true);
+        _home.TestRequested += (_, profile) =>
+        {
+            _vm.SelectedProfile = profile;
+            OnTestClick(this, new RoutedEventArgs());
+        };
+        _home.EditRequested += (_, profile) => OpenConfigTab(profile);
         _home.DisconnectRequested += async (_, profile) => await CloseSessionAsync(profile);
         _home.ReconnectRequested += async (_, profile) =>
         {
@@ -1852,6 +1952,137 @@ public partial class MainWindow : Window
         ContentHost.Children.Add(_editor);
 
         EnsureConfigTab();
+    }
+
+    /// <summary>构建全局设置页（以标签页打开，不再弹窗）。</summary>
+    private void BuildSettingsTab()
+    {
+        _settingsView = new GlobalSettingsView(_vm, _uiState);
+
+        // 录制快捷键期间先撤热键，否则被系统占住的组合录不到
+        _settingsView.CaptureStarted += (_, _) =>
+        {
+            if (_hwnd != IntPtr.Zero)
+            {
+                UnregisterHotKey(_hwnd, HotkeyFullscreen);
+                UnregisterHotKey(_hwnd, HotkeyMinimize);
+            }
+        };
+
+        _settingsView.HotkeysChosen += (_, args) =>
+        {
+            _uiState.MinimizeHotkey = args.Minimize?.ToSettingString() ?? string.Empty;
+            _uiState.EscapeHotkey = args.Escape?.ToSettingString() ?? string.Empty;
+
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            var warning = ApplyHotkeys();
+            FlashStatus(
+                warning ?? $"快捷键已生效：{NameOf(_minimizeHotkey)} 最小化 / 恢复",
+                warning is null,
+                warning);
+
+            // 气泡底部那行提示里也带着热键，改完顺手刷一下
+            foreach (var bubble in _bubbles.Values)
+            {
+                bubble.SetGestureHint(_minimizeHotkey?.ToString());
+            }
+        };
+
+        _settingsView.BubbleSizeChosen += (_, diameter) =>
+        {
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            foreach (var bubble in _bubbles.Values)
+            {
+                bubble.SetDiameter(diameter);
+            }
+
+            LayoutBubbles();
+            FlashStatus($"气泡大小已改为 {diameter:0}（所有会话生效）", true, null);
+        };
+
+        _settingsView.BorderColorChosen += (_, hex) =>
+        {
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            foreach (var bubble in _bubbles.Values)
+            {
+                bubble.SetBorderColor(hex);
+            }
+
+            FlashStatus(hex.Length == 0 ? "气泡边框已恢复默认白" : $"气泡边框颜色已改为 {hex}",
+                true, null);
+        };
+
+        _settingsView.BubbleGesturesChanged += (_, _) =>
+        {
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            ApplyGestureSettingsToAll();
+            FlashStatus("气泡手势与悬停时长已更新（所有会话生效）", true, null);
+        };
+
+        ContentHost.Children.Add(_settingsView);
+        _settingsView.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 保证「全局设置」标签页在：可关闭，被叉掉之后点「设置」再挂回来，
+    /// 位置固定在「配置」右边。
+    /// </summary>
+    private void EnsureSettingsTab()
+    {
+        if (_tabHeaders.ContainsKey(SettingsTabKey))
+        {
+            return;
+        }
+
+        var header = CreateTabHeader("全局设置", closable: true,
+            onActivate: () => Activate(SettingsTabKey),
+            onClose: CloseSettingsTab,
+            showDot: false,
+            closeTip: "关闭全局设置");
+
+        _tabHeaders[SettingsTabKey] = header;
+
+        var index = _tabHeaders.TryGetValue(ConfigTabKey, out var config)
+                    && TabStrip.Children.Contains(config.Container)
+            ? TabStrip.Children.IndexOf(config.Container) + 1
+            : _tabHeaders.TryGetValue(HomeTabKey, out var home)
+                ? TabStrip.Children.IndexOf(home.Container) + 1
+                : 0;
+
+        TabStrip.Children.Insert(index, header.Container);
+    }
+
+    /// <summary>叉掉全局设置页：控件留在内存里，只是从标签栏摘下来。</summary>
+    private void CloseSettingsTab()
+    {
+        if (!_tabHeaders.ContainsKey(SettingsTabKey))
+        {
+            return;
+        }
+
+        if (Equals(_activeKey, SettingsTabKey))
+        {
+            Activate(HomeTabKey);
+        }
+
+        CloseTabHeader(SettingsTabKey);
+        _settingsView!.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>
@@ -1986,7 +2217,14 @@ public partial class MainWindow : Window
 
     private void Activate(object key)
     {
+        // 离开全局设置页时把热键重新挂回去：用户可能录制到一半直接切走，热键还处于撤下状态
+        var leavingSettings = Equals(_activeKey, SettingsTabKey) && !Equals(key, SettingsTabKey);
         _activeKey = key;
+
+        if (leavingSettings)
+        {
+            ApplyHotkeys();
+        }
 
         foreach (var (headerKey, header) in _tabHeaders)
         {
@@ -2003,6 +2241,11 @@ public partial class MainWindow : Window
 
         _editor.Visibility = key == ConfigTabKey ? Visibility.Visible : Visibility.Collapsed;
         _home.Visibility = key == HomeTabKey ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_settingsView is not null)
+        {
+            _settingsView.Visibility = key == SettingsTabKey ? Visibility.Visible : Visibility.Collapsed;
+        }
 
         foreach (var (profile, view) in _sessionViews)
         {
@@ -2474,22 +2717,6 @@ public partial class MainWindow : Window
 
     // ================= 连接 / 断开 =================
 
-    private async void OnConnectClick(object sender, RoutedEventArgs e)
-    {
-        if (_vm.SelectedProfile is not { } profile)
-        {
-            return;
-        }
-
-        if (_sessionViews.ContainsKey(profile))
-        {
-            Activate(profile);
-            return;
-        }
-
-        await StartSessionAsync(profile);
-    }
-
     private async Task StartSessionAsync(ConnectionProfile profile)
     {
         var error = ValidateProfile(profile);
@@ -2510,13 +2737,13 @@ public partial class MainWindow : Window
 
         try
         {
-            var connector = ProxyConnectorFactory.Create(profile.Proxy);
+            var connector = ProxyConnectorFactory.Create(profile.EffectiveProxy);
             _vm.Log(TunnelLogLevel.Info,
                 $"准备连接 {profile.TargetEndpoint}，代理：{connector.DisplayName}");
 
             // 先探一次：把「本机→代理」和「代理→目标」分开暴露，
             // 免得 RDP 控件只丢一句笼统的失败。
-            var probe = await ConnectivityTester.TestAsync(profile.Proxy, profile.Host, profile.Port);
+            var probe = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
             foreach (var step in probe.Steps)
             {
                 _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning, $"探测：{step}");
@@ -2533,7 +2760,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var session = EmbeddedSession.Create(profile, (level, message) => _vm.Log(level, message));
+            var session = EmbeddedSession.Create(profile, (level, message) => _vm.Log(level, message),
+                proxyOverride: profile.EffectiveProxy);
             view.Attach(session);
             session.StateChanged += (_, _) =>
             {
@@ -2747,46 +2975,12 @@ public partial class MainWindow : Window
         }
     }
 
-    // ================= 设置（全局快捷键） =================
+    // ================= 全局设置（标签页） =================
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
-        // 录制期间必须先把已注册的热键撤掉：RegisterHotKey 占住的组合会被系统直接吞掉，
-        // 不撤的话用户在设置里按「现在的」那个组合，窗口根本收不到 KeyDown。
-        if (_hwnd != IntPtr.Zero)
-        {
-            UnregisterHotKey(_hwnd, HotkeyFullscreen);
-            UnregisterHotKey(_hwnd, HotkeyMinimize);
-        }
-
-        var dialog = new SettingsDialog(_minimizeHotkey, _escapeHotkey) { Owner = this };
-        var saved = dialog.ShowDialog() == true && dialog.Saved;
-
-        if (!saved)
-        {
-            ApplyHotkeys();
-            return;
-        }
-
-        _uiState.MinimizeHotkey = dialog.MinimizeHotkey?.ToSettingString() ?? string.Empty;
-        _uiState.EscapeHotkey = dialog.EscapeHotkey?.ToSettingString() ?? string.Empty;
-
-        if (!SuppressConfigSave)
-        {
-            _uiState.Save();
-        }
-
-        var warning = ApplyHotkeys();
-        FlashStatus(
-            warning ?? $"快捷键已生效：{NameOf(_minimizeHotkey)} 最小化 / 恢复",
-            warning is null,
-            warning);
-
-        // 气泡底部那行提示里也带着热键，改完顺手刷一下
-        foreach (var bubble in _bubbles.Values)
-        {
-            bubble.SetGestureHint(_minimizeHotkey?.ToString());
-        }
+        EnsureSettingsTab();
+        Activate(SettingsTabKey);
     }
 
     private static string NameOf(HotkeyBinding? binding) => binding?.ToString() ?? "未设置";
@@ -2818,7 +3012,7 @@ public partial class MainWindow : Window
             _vm.Log(TunnelLogLevel.Info, "开始连通性测试…");
             FlashStatus($"{profile.DisplayTitle} · 正在测试…", true, null);
 
-            var result = await ConnectivityTester.TestAsync(profile.Proxy, profile.Host, profile.Port);
+            var result = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
 
             foreach (var step in result.Steps)
             {
@@ -3056,7 +3250,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var connector = ProxyConnectorFactory.Create(profile.Proxy);
+            var connector = ProxyConnectorFactory.Create(profile.EffectiveProxy);
             tunnel = TunnelServer.Start(connector, profile.Host, profile.Port, 0,
                 profile.EffectiveLoopbackAddress);
             tunnel.Log += (_, logEvent) => _vm.Log(logEvent.Level, logEvent.Message);
@@ -3117,7 +3311,6 @@ public partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         _vm.IsBusy = busy;
-        ConnectButton.IsEnabled = !busy;
         DisconnectButton.IsEnabled = !busy && _activeKey is ConnectionProfile;
     }
 
@@ -3165,7 +3358,7 @@ public partial class MainWindow : Window
             return "目标端口必须在 1~65535 之间。";
         }
 
-        return ProxyConnectorFactory.Validate(profile.Proxy);
+        return ProxyConnectorFactory.Validate(profile.EffectiveProxy);
     }
 
     protected override void OnClosing(CancelEventArgs e)

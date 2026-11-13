@@ -6,6 +6,12 @@ namespace RemoteDesk.Core.Models;
 /// <summary>HTTP / SOCKS 代理配置。密码以 DPAPI 密文落盘，内存中保留明文供连接时使用。</summary>
 public sealed class ProxySettings : ObservableObject
 {
+    /// <summary>
+    /// 全局代理（UiState.GlobalProxy）的应用级引用，供「使用全局代理」的主机在
+    /// ProxySummary 等只读展示里取值。Core 层不依赖 App 层的 UiState，只能这样倒挂。
+    /// </summary>
+    public static ProxySettings? GlobalFallback { get; set; }
+
     private ProxyType _type = ProxyType.None;
     private string _host = string.Empty;
     private int _port = 1080;
@@ -106,5 +112,16 @@ public sealed class ProxySettings : ObservableObject
         _password = _password,
         _remoteDns = _remoteDns,
         _connectTimeoutSeconds = _connectTimeoutSeconds
+    };
+
+    /// <summary>一行式摘要（「直连」「SOCKS5 host:port」），列表与卡片展示用。</summary>
+    [JsonIgnore]
+    public string Summary => Type switch
+    {
+        ProxyType.None => "直连",
+        ProxyType.HttpConnect => $"HTTP {Host}:{Port}",
+        ProxyType.Socks5 => $"SOCKS5 {Host}:{Port}",
+        ProxyType.Socks4 => $"SOCKS4 {Host}:{Port}",
+        _ => "直连"
     };
 }

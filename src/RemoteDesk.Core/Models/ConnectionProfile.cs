@@ -22,6 +22,7 @@ public sealed class ConnectionProfile : ObservableObject
     private string _cardColor = string.Empty;
     private ProxySettings _proxy = new();
     private RdpOptions _options = new();
+    private bool _useGlobalProxy;
 
     /// <summary>本连接是否有活动会话。仅用于界面状态点，不参与序列化。</summary>
     [JsonIgnore]
@@ -235,9 +236,32 @@ public sealed class ConnectionProfile : ObservableObject
             if (Set(ref _proxy, value))
             {
                 Raise(nameof(DisplayTitle));
+                Raise(nameof(ProxySummary));
             }
         }
     }
+
+    /// <summary>
+    /// true = 本机连接走「全局设置」里配的全局代理，本条 Proxy 配置只作备份；
+    /// false = 用本条自己的代理配置（旧行为，老配置反序列化后就是 false）。
+    /// </summary>
+    public bool UseGlobalProxy
+    {
+        get => _useGlobalProxy;
+        set
+        {
+            if (Set(ref _useGlobalProxy, value))
+            {
+                Raise(nameof(ProxySummary));
+            }
+        }
+    }
+
+    /// <summary>实际用于建链的代理：勾了「使用全局代理」就取全局配置，否则取本条的。</summary>
+    [JsonIgnore]
+    public ProxySettings EffectiveProxy => UseGlobalProxy && ProxySettings.GlobalFallback is { } global
+        ? global
+        : _proxy;
 
     public RdpOptions Options
     {
@@ -255,14 +279,11 @@ public sealed class ConnectionProfile : ObservableObject
     public bool IsConfigured => !string.IsNullOrWhiteSpace(Host);
 
     [JsonIgnore]
-    public string ProxySummary => Proxy.Type switch
-    {
-        ProxyType.None => "直连",
-        ProxyType.HttpConnect => $"HTTP {Proxy.Host}:{Proxy.Port}",
-        ProxyType.Socks5 => $"SOCKS5 {Proxy.Host}:{Proxy.Port}",
-        ProxyType.Socks4 => $"SOCKS4 {Proxy.Host}:{Proxy.Port}",
-        _ => "直连"
-    };
+    public string ProxySummary => UseGlobalProxy
+        ? ProxySettings.GlobalFallback is { } g && g.IsProxyEnabled
+            ? $"全局 {g.Summary}"
+            : "全局代理（未启用，直连）"
+        : Proxy.Summary;
 
     /// <summary>反序列化后调用，补全集合内的默认值并刷新派生属性。</summary>
     public void AfterLoad()
@@ -279,6 +300,9 @@ public sealed class ConnectionProfile : ObservableObject
         Raise(nameof(CardColorHex));
     }
 
+    /// <summary>全局代理配置变了：走全局代理的主机摘要要跟着刷新。</summary>
+    public void RefreshProxySummary() => Raise(nameof(ProxySummary));
+
     public ConnectionProfile CloneAsNew(string newName)
     {
         var copy = new ConnectionProfile
@@ -294,6 +318,7 @@ public sealed class ConnectionProfile : ObservableObject
             SavePasswordToCredentialStore = SavePasswordToCredentialStore,
             CardColor = CardColor,
             Proxy = Proxy.Clone(),
+            UseGlobalProxy = UseGlobalProxy,
             Options = Options.Clone()
         };
         return copy;

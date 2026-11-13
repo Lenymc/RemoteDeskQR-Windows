@@ -190,7 +190,8 @@
                             <StackPanel x:Name="TabStrip" Orientation="Horizontal" Height="30" />
                         </ScrollViewer>
 
-                        <!-- 会话操作：紧贴标签栏右侧，不再单独占一条顶栏 -->
+                        <!-- 会话操作：紧贴标签栏右侧。连接 / 测试连通性收进首页卡片的右键菜单；
+                             「设置」点开的是「全局设置」标签页，不再弹窗。 -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                     Margin="10,0,12,0">
                             <Button x:Name="MaximizeLayoutButton" Content="最大化" Style="{StaticResource BarButton}"
@@ -203,12 +204,7 @@
                                     HorizontalAlignment="Left" />
                             <Button Content="设置" Style="{StaticResource BarButton}"
                                     Click="OnSettingsClick" Margin="12,0,0,0"
-                                    ToolTip="全局快捷键（最小化 / 退出全屏）" />
-                            <Button Content="测试连通性" Style="{StaticResource BarButton}"
-                                    Click="OnTestClick" Margin="8,0,8,0" />
-                            <Button x:Name="ConnectButton" Content="连接" Style="{StaticResource PrimaryButton}"
-                                    Click="OnConnectClick"
-                                    Padding="14,5" FontSize="12" />
+                                    ToolTip="全局代理、气泡大小与外观、全局快捷键" />
                         </StackPanel>
                     </Grid>
                 </Border>
