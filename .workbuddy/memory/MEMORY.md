@@ -15,6 +15,14 @@ v<大版本>.<月>.<日><同日序号>
 → Gitea API 建 release（`POST /api/v1/repos/qiao/qr-remote-desktop/releases`）
 → 传附件（字段名必须是 `attachment`，不是 `file`）。
 
+- **Gitea 地址是本机内网** `http://192.168.43.32:3000`，凭据已内嵌在 `git remote origin`
+  的 URL 里，取凭据请解析 remote URL，不要另存明文。
+- **已获用户长期授权**（2026-11-13）：访问 `192.168.43.32:3000` 不再逐次申请权限、
+  不再询问是否允许，直接执行。
+- 建 release 用 Python 3.13（`~/.workbuddy/binaries/python`）的 urllib 更稳：
+  body 写进临时 md 文件 → JSON 序列化 → 上传附件用 multipart，字段名 `attachment`。
+  临时脚本放 `.tmp-test/`（已 gitignore），用完即删。
+
 ## 构建与发布环境
 
 - .NET SDK：`D:\dotnet` 已不存在（2026-11-13 失效），`C:\Program Files\dotnet` 现为完整
