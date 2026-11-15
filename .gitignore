@@ -1,0 +1,20 @@
+# 构建中间产物与发布产物（zip 作为 Release 附件分发，不入库）
+bin/
+obj/
+publish/
+.vs/
+*.user
+*.suo
+publish.zip
+
+# 本地测试脚本、中继与临时文件（可能含测试环境凭据，不入库）
+.tmp-test/
+
+# 本地工作日志与会话记录（含内网拓扑 / 测试环境信息，不入库、不公开）
+/.workbuddy/
+
+# 历史验收截图含真实内网地址，不入库；公开快照也不包含
+/docs/screenshot-*.png
+
+# 供 GitHub 使用的干净快照（独立 git 仓库，仅一个初始提交，不关联远端）
+/github-snapshot/

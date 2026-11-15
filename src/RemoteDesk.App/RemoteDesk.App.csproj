@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <UseWPF>true</UseWPF>
+    <!-- 内嵌 RDP 需要 WindowsFormsHost + AxHost 承载 mstscax.dll 的 ActiveX 控件 -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>RemoteDesk.App</RootNamespace>
+    <AssemblyName>RemoteDeskQR</AssemblyName>
+    <Product>RemoteDeskQR</Product>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WinForms 会带来 System.Windows.Forms / System.Drawing 的隐式 using，
+         与 WPF 的 Application/Button/TabControl 等类型撞名，这里去掉隐式引入，
+         需要的地方显式写 using 或全限定名。 -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteDesk.Core\RemoteDesk.Core.csproj" />
+  </ItemGroup>
+
+</Project>

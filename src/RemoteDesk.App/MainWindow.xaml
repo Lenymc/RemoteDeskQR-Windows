@@ -1,0 +1,258 @@
+﻿<Window x:Class="RemoteDesk.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:RemoteDesk.App.Views"
+        Title="RemoteDeskQR · 代理远程桌面"
+        Icon="/Assets/app.ico"
+        Height="900" Width="1360" MinHeight="640" MinWidth="1000"
+        Background="{StaticResource BgBrush}"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display">
+
+    <Window.Resources />
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ================= 主体 ================= -->
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SidebarColumn" Width="272" MinWidth="180" MaxWidth="620" />
+                <ColumnDefinition x:Name="SplitterColumn" Width="4" />
+                <ColumnDefinition x:Name="ContentColumn" Width="*" MinWidth="420" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左侧会话列表 -->
+            <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource SidebarBrush}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="14,14,14,8">
+                        <Grid>
+                            <TextBlock Text="会话" Foreground="{StaticResource SidebarTextBrush}"
+                                       FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock x:Name="SessionCountLabel" HorizontalAlignment="Right"
+                                       Foreground="{StaticResource SidebarSubTextBrush}" FontSize="11"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                        <Grid Margin="0,10,0,0">
+                            <TextBox x:Name="SearchBox" Style="{StaticResource SearchBox}"
+                                     TextChanged="OnSearchTextChanged"
+                                     ToolTip="按名称、地址或代理筛选" />
+                            <TextBlock x:Name="SearchPlaceholder" Text="搜索会话…" IsHitTestVisible="False"
+                                       Margin="9,0,0,0" VerticalAlignment="Center"
+                                       Foreground="#6F7887" FontSize="12" />
+                        </Grid>
+                    </StackPanel>
+
+                    <ListBox Grid.Row="1" Style="{StaticResource SidebarListBox}"
+                             x:Name="SessionList"
+                             ItemsSource="{Binding Profiles}"
+                             SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
+                             AllowDrop="True"
+                             PreviewMouseLeftButtonDown="OnSessionListPreviewMouseLeftButtonDown"
+                             PreviewMouseMove="OnSessionListPreviewMouseMove"
+                             DragOver="OnSessionListDragOver"
+                             Drop="OnSessionListDrop"
+                             PreviewMouseRightButtonDown="OnSessionListRightButtonDown"
+                             ContextMenuOpening="OnSessionListContextMenuOpening">
+                        <ListBox.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem x:Name="MenuConnect" Header="连接"
+                                          Click="OnSessionMenuConnect" />
+                                <MenuItem Header="最大化连接"
+                                          Click="OnSessionMenuConnectMaximized"
+                                          ToolTip="连接后直接进入最大化布局（隐藏侧栏、状态栏、标签栏）" />
+                                <MenuItem Header="编辑"
+                                          Click="OnSessionMenuEdit"
+                                          ToolTip="在「配置」标签页里打开这台主机的设置" />
+                                <Separator />
+                                <MenuItem Header="复制"
+                                          Click="OnSessionMenuDuplicate"
+                                          ToolTip="按这台主机的配置复制一份（名称加「副本」，代理与选项一并复制）" />
+                                <MenuItem Click="OnSessionMenuDelete"
+                                          ToolTip="删除这台主机的配置（连同它在 Windows 凭据管理器里的密码记录）">
+                                    <!-- 用 TextBlock 当 Header 才能上红色：菜单的隐式样式会把前景色钉成浅色 -->
+                                    <MenuItem.Header>
+                                        <TextBlock Text="删除主机" Foreground="#F87171" />
+                                    </MenuItem.Header>
+                                </MenuItem>
+                                <Separator />
+                                <MenuItem x:Name="MenuDisconnect" Header="断开"
+                                          Click="OnSessionMenuDisconnect" />
+                                <MenuItem x:Name="MenuReconnect" Header="重新连接"
+                                          Click="OnSessionMenuReconnect" />
+                            </ContextMenu>
+                        </ListBox.ContextMenu>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Ellipse Width="8" Height="8" Margin="0,5,9,0" VerticalAlignment="Top">
+                                        <Ellipse.Style>
+                                            <Style TargetType="Ellipse">
+                                                <Setter Property="Fill" Value="#5B6472" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                        <Setter Property="Fill" Value="#22C55E" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Ellipse.Style>
+                                    </Ellipse>
+
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding DisplayTitle}" FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource SidebarTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding TargetEndpoint}" FontSize="11"
+                                                   Foreground="{StaticResource SidebarSubTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding ProxySummary}" FontSize="11"
+                                                   Foreground="#6F7887" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <Border Grid.Row="2" Background="{StaticResource SidebarPanelBrush}"
+                            BorderBrush="{StaticResource SidebarLineBrush}" BorderThickness="0,1,0,0"
+                            Padding="10,5">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="新建" Style="{StaticResource DarkToolButton}" Click="OnNewClick" />
+                            <Button Content="复制" Style="{StaticResource DarkToolButton}" Margin="6,0,0,0"
+                                    Click="OnDuplicateClick" IsEnabled="{Binding HasSelection}" />
+                            <Button Content="删除" Style="{StaticResource DarkToolButton}" Margin="6,0,0,0"
+                                    Click="OnDeleteClick" IsEnabled="{Binding HasSelection}" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- 分隔条：底色与侧栏一致，只留 1px 细线，视觉上并进侧栏而不是一条亮缝 -->
+            <Border x:Name="SidebarDividerBg" Grid.Column="1" Background="{StaticResource SidebarBrush}"
+                    IsHitTestVisible="False" />
+            <Border x:Name="SidebarDividerLine" Grid.Column="1" Width="1" HorizontalAlignment="Right"
+                    Background="{StaticResource SidebarLineBrush}" IsHitTestVisible="False" />
+
+            <!-- 拖动热区。必须与目标列同属一个 Grid：GridSplitter 的 PreviousAndNext
+                 是按「直接父级 Grid 的列」解析相邻列的，一旦包进嵌套 Panel 就解析不到，
+                 结果是鼠标按住完全没反应。
+                 可见宽度只有 4px，用负 Margin 把命中区撑到约 10px，好抓又不多占地方。 -->
+            <GridSplitter x:Name="SidebarSplitter" Grid.Column="1" Margin="-3,0,-3,0"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
+                          ShowsPreview="False" Cursor="SizeWE"
+                          DragCompleted="OnSidebarSplitterDragCompleted"
+                          ToolTip="拖动调整侧栏宽度">
+                <GridSplitter.Style>
+                    <Style TargetType="GridSplitter">
+                        <Setter Property="Background" Value="Transparent" />
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="#663B82F6" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </GridSplitter.Style>
+            </GridSplitter>
+
+            <!-- 右侧：标签页 + 内容 -->
+            <Grid Grid.Column="2" Background="{StaticResource BgBrush}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Border x:Name="TabBarHost" Grid.Row="0" Background="{StaticResource SidebarBrush}"
+                        BorderBrush="{StaticResource SidebarLineBrush}" BorderThickness="0,0,0,1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Disabled" Padding="6,0">
+                            <StackPanel x:Name="TabStrip" Orientation="Horizontal" Height="30" />
+                        </ScrollViewer>
+
+                        <!-- 会话操作：紧贴标签栏右侧。连接 / 测试连通性收进首页卡片的右键菜单；
+                             「设置」点开的是「全局设置」标签页，不再弹窗。 -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                    Margin="10,0,12,0">
+                            <Button x:Name="MaximizeLayoutButton" Content="最大化" Style="{StaticResource BarButton}"
+                                    Click="OnToggleMaximizeLayoutClick" Margin="0,0,6,0"
+                                    ToolTip="隐藏侧边栏和状态栏，让画面铺满窗口（Ctrl+Alt+Break 也可退出全屏）" />
+                            <Button x:Name="FullscreenButton" Content="全屏" Style="{StaticResource BarButton}"
+                                    Click="OnToggleFullscreenClick" Margin="0,0,6,0"
+                                    ToolTip="全屏显示，隐藏窗口边框与所有面板。按 Ctrl+Alt+Break 退出" />
+                            <Border Width="1" Background="{StaticResource SidebarLineBrush}" Margin="4,6"
+                                    HorizontalAlignment="Left" />
+                            <Button Content="设置" Style="{StaticResource BarButton}"
+                                    Click="OnSettingsClick" Margin="12,0,0,0"
+                                    ToolTip="全局代理、气泡大小与外观、全局快捷键" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1" x:Name="ContentHost" Background="{StaticResource BgBrush}" />
+            </Grid>
+        </Grid>
+
+        <!-- ================= 状态栏 =================
+             会话的连接状态、目标/隧道端点、重新连接、断开 全部收在这一条里，
+             原来会话页顶部那条工具条已删除。 -->
+        <Border x:Name="StatusBarHost" Grid.Row="1" Background="#EEF1F5"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="14,4">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 状态灯 -->
+                <Ellipse x:Name="StatusDot" Grid.Column="0" Width="8" Height="8"
+                         Fill="#9CA3AF" VerticalAlignment="Center" />
+
+                <!-- 状态词 -->
+                <TextBlock x:Name="SessionStatusText" Grid.Column="1" Text="未连接"
+                           FontSize="12" Margin="7,0,0,0" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextBrush}" />
+
+                <!-- 端点信息（跟随窗口宽度省略） -->
+                <TextBlock x:Name="SessionInfo" Grid.Column="2" FontSize="12" Margin="14,0,14,0"
+                           Foreground="{StaticResource SubTextBrush}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+
+                <!-- 会话操作 + 配置目录 -->
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ReconnectButton" Content="重新连接"
+                            Style="{StaticResource SecondaryButton}" Click="OnReconnectClick"
+                            IsEnabled="False" Padding="10,3" FontSize="12" Margin="0,0,6,0" />
+                    <Button x:Name="DisconnectButton" Content="断开"
+                            Style="{StaticResource SecondaryButton}" Click="OnDisconnectClick"
+                            IsEnabled="False" Padding="10,3" FontSize="12" />
+                    <Border Width="1" Background="{StaticResource LineBrush}" Margin="12,5" />
+                    <Button Content="打开配置目录" Style="{StaticResource LinkButton}"
+                            Click="OnOpenConfigFolderClick" VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

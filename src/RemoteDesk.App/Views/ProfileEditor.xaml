@@ -1,0 +1,392 @@
+﻿<UserControl x:Class="RemoteDesk.App.Views.ProfileEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Microsoft YaHei UI, Segoe UI">
+
+    <!--
+        配置页内层标签栏用深色，和左侧会话栏同一套配色，避免一条白条横在深色界面里。
+        这里的样式是局部覆盖：只作用于本页的 TabControl / TabItem，主窗口那套自绘标签不受影响。
+    -->
+    <UserControl.Resources>
+        <!-- 设置页输入框：紧凑高度（上下内边距 3 → 1） -->
+        <Style TargetType="TextBox" BasedOn="{StaticResource CompactTextBox}" />
+        <Style TargetType="PasswordBox" BasedOn="{StaticResource CompactPasswordBox}" />
+        <Style TargetType="ComboBox" BasedOn="{StaticResource CompactComboBox}" />
+
+        <Style TargetType="TabControl">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- 标签栏底色 -->
+                            <Border Grid.Row="0" Background="#232936"
+                                    BorderBrush="#333B4A"
+                                    BorderThickness="0,0,0,1" Padding="6,0,0,0">
+                                <TabPanel IsItemsHost="True" />
+                            </Border>
+
+                            <!-- 内容区保持原来的浅色，由外层背景透出 -->
+                            <Border Grid.Row="1">
+                                <ContentPresenter ContentSource="SelectedContent" />
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="TabItem">
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="#96A0B0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Bd" Background="Transparent" Padding="12,4" Margin="0,0,2,0"
+                                BorderThickness="0,0,0,2" BorderBrush="Transparent">
+                            <!-- 前景色必须显式给到 header 的 TextBlock：App.xaml 里有隐式的
+                                 TextBlock 样式把颜色写死成深色，会盖掉 TabItem 的 Foreground。
+                                 这里用 Binding 而不是 TemplateBinding —— 后者在 Foreground 还是
+                                 UnsetValue 时会把该值直接赋给 TextBlock.Foreground 并抛异常。 -->
+                            <!-- App.xaml 里有隐式 TextBlock 样式把前景写死成深色，
+                                 它的优先级高于从 ContentPresenter 继承来的值（会变成深底深字）。
+                                 这里在 ContentPresenter.Resources 里再定义一层隐式样式覆盖掉。 -->
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground"
+                                                Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" />
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush"
+                                        Value="#2563EB" />
+                                <Setter Property="Foreground" Value="#E8EAED" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                    <Condition Property="IsSelected" Value="False" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background"
+                                        Value="#2E3646" />
+                                <Setter Property="Foreground" Value="#E8EAED" />
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid IsEnabled="{Binding HasSelection}">
+        <TabControl>
+
+            <!-- ===== 目标 ===== -->
+            <TabItem Header="目标">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,10,16,16">
+                        <TextBlock Text="连接名称" Style="{StaticResource FieldLabel}" />
+                        <TextBox Width="440" HorizontalAlignment="Left"
+                                 Text="{Binding SelectedProfile.Name, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Text="目标主机 / 端口" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <Grid Width="440" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="84" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Text="{Binding SelectedProfile.Host, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Port}" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Text="填内网 IP 或域名。域名不需要本机能解析 —— 代理类型为 SOCKS5 / SOCKS4 且勾选「由代理解析域名」时，解析交给代理完成。" />
+
+                        <TextBlock Text="用户名 / 密码" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <Grid Width="440" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Text="{Binding SelectedProfile.UserName, UpdateSourceTrigger=PropertyChanged}" />
+                            <PasswordBox Grid.Column="2" x:Name="TargetPasswordBox"
+                                         PasswordChanged="OnTargetPasswordChanged" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Text="域账户直接写「域短名\用户名」（如 CORP\username）；工作组机器只填用户名。" />
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Margin="0,2,0,0"
+                                   Text="密码以 Windows DPAPI 加密随配置保存，内嵌模式下直接交给 RDP 引擎 —— 不写 .rdp 文件、不进命令行，也不产生系统凭据条目。" />
+
+                        <CheckBox Content="同时写入 Windows 凭据管理器（仅「用系统 mstsc 打开」时需要）"
+                                  Margin="0,10,0,0"
+                                  IsChecked="{Binding SelectedProfile.SavePasswordToCredentialStore}" />
+
+                        <Grid HorizontalAlignment="Left" Margin="20,3,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource SubTextBrush}">
+                                <Run Text="凭据条目：" />
+                                <Run Text="{Binding SelectedProfile.CredentialTarget, Mode=OneWay}" />
+                            </TextBlock>
+                            <Button Grid.Column="1" Content="清除已保存的凭据" Margin="14,0,0,0" Padding="2,2"
+                                    Style="{StaticResource LinkButton}"
+                                    Click="OnClearCredentialClick" />
+                        </Grid>
+
+                        <TextBlock Text="备注" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <TextBox Width="440" HorizontalAlignment="Left"
+                                 Text="{Binding SelectedProfile.Note, UpdateSourceTrigger=PropertyChanged}"
+                                 Height="44" AcceptsReturn="True" TextWrapping="Wrap"
+                                 VerticalContentAlignment="Top" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ===== 代理 ===== -->
+            <TabItem Header="代理">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,10,16,16">
+                        <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" />
+                        <ComboBox x:Name="ProxySourceBox" Width="440" HorizontalAlignment="Left"
+                                  SelectionChanged="OnProxySourceChanged">
+                            <ComboBoxItem Content="自定义代理配置" Tag="custom" />
+                            <ComboBoxItem Content="使用全局代理" Tag="global" />
+                        </ComboBox>
+                        <TextBlock x:Name="GlobalProxyHint" Style="{StaticResource Hint}"
+                                   MaxWidth="440" HorizontalAlignment="Left" Margin="0,6,0,0"
+                                   Text="连接、测连通、系统 mstsc 打开都走下面这份全局代理；要改配置请到顶栏「全局设置」。"
+                                   Visibility="Collapsed" />
+
+                        <!-- 主机走全局代理时：只读展示全局代理配置，改要去「全局设置」 -->
+                        <Border x:Name="GlobalProxyPanel" Background="#F7F9FC"
+                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                CornerRadius="6" Padding="12,10" Margin="0,10,0,0"
+                                Width="440" HorizontalAlignment="Left" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="全局代理配置（只读，在「全局设置」里修改）"
+                                           FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" />
+                                <TextBlock x:Name="GlobalProxyTypeText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyAddressText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyAccountText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyRemoteDnsText" FontSize="12" Margin="0,2,0,0" />
+                                <TextBlock x:Name="GlobalProxyTimeoutText" FontSize="12" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel x:Name="CustomProxyPanel" Margin="0,10,0,0">
+                            <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
+                            <ComboBox Width="440" HorizontalAlignment="Left"
+                                      ItemsSource="{Binding ProxyTypeOptions}"
+                                      DisplayMemberPath="Label"
+                                      SelectedValuePath="Value"
+                                      SelectedValue="{Binding SelectedProfile.Proxy.Type, Mode=TwoWay}" />
+
+                        <Grid IsEnabled="{Binding SelectedProfile.Proxy.IsProxyEnabled}" Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="代理服务器 / 端口" Style="{StaticResource FieldLabel}" />
+                                <Grid Width="440" HorizontalAlignment="Left">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="84" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding SelectedProfile.Proxy.Host, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Proxy.Port}" />
+                                </Grid>
+
+                                <TextBlock Text="代理账号 / 密码" Style="{StaticResource FieldLabel}"
+                                           Margin="0,10,0,4" />
+                                <Grid Width="440" HorizontalAlignment="Left">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding SelectedProfile.Proxy.UserName, UpdateSourceTrigger=PropertyChanged}" />
+                                    <PasswordBox Grid.Column="2" x:Name="ProxyPasswordBox"
+                                                 PasswordChanged="OnProxyPasswordChanged" />
+                                </Grid>
+                                <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                           Text="HTTP 代理仅支持 Basic 认证（绝大多数正向代理都支持）；若代理是 NTLM/Negotiate，需要先在代理侧放开或改用 SOCKS。SOCKS4 只有 USERID，没有密码字段。" />
+
+                                <CheckBox Content="由代理解析目标域名（推荐）"
+                                          IsChecked="{Binding SelectedProfile.Proxy.RemoteDns}"
+                                          Margin="0,10,0,0" />
+                                <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                           Text="勾选：把域名原样交给代理，适合目标在内网、本机 DNS 解析不到的情况。取消：本机先解析成 IP 再连，适用于不支持域名的 HTTP 代理。" />
+
+                                <TextBlock Text="连接超时（秒）" Style="{StaticResource FieldLabel}"
+                                           Margin="0,10,0,4" />
+                                <TextBox Width="84" HorizontalAlignment="Left"
+                                         Text="{Binding SelectedProfile.Proxy.ConnectTimeoutSeconds}" />
+                            </StackPanel>
+                        </Grid>
+                        </StackPanel>
+
+                        <Border Background="#F7F9FC" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0"
+                                Width="440" HorizontalAlignment="Left">
+                            <StackPanel>
+                                <TextBlock Text="工作原理" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" />
+                                <TextBlock Style="{StaticResource Hint}" Margin="0"
+                                           Text="程序在 127.0.0.x 上起一个临时 TCP 隧道，把本地端口经代理转发到目标的 3389；然后由 Windows 自带的 RDP 引擎（mstscax.dll，与 mstsc 同一套）连这个本地端口，画面直接画在右侧标签页里。RDP 协议本身不受影响，多显示器、剪贴板、驱动器、打印机、音频等行为与系统远程桌面一致。" />
+                                <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                           Text="代价：RDP 的 UDP 传输层（UDP 3389）无法穿过代理，会自动回退到 TCP，弱网下画面延迟略高。" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ===== 显示 ===== -->
+            <TabItem Header="显示">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,10,16,16">
+                        <TextBlock Text="远程桌面分辨率" Style="{StaticResource FieldLabel}" />
+                        <Grid Width="220" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="24" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0" Text="{Binding SelectedProfile.Options.DesktopWidth}" />
+                            <TextBlock Grid.Column="1" Text="×" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" Foreground="{StaticResource SubTextBrush}" />
+                            <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Options.DesktopHeight}" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Text="勾选下面的「动态分辨率」时，远端分辨率自动跟随标签页尺寸，窗口怎么缩放都不会变形，这里的宽高只作为控件尚未布局时的兜底值；不勾选则用这里填的固定分辨率，画面会按比例拉伸以适应窗口。" />
+
+                        <TextBlock Text="颜色深度" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <ComboBox Width="440" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding ColorDepthOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedProfile.Options.ColorDepth}" />
+
+                        <StackPanel Margin="0,12,0,0">
+                            <CheckBox Content="动态分辨率（窗口缩放时远端分辨率跟随变化）"
+                                      IsChecked="{Binding SelectedProfile.Options.DynamicResolution}" />
+                            <CheckBox Content="使用我的所有显示器（内嵌模式下不适用，仅外部 mstsc 生效）"
+                                      IsEnabled="False"
+                                      IsChecked="{Binding SelectedProfile.Options.UseMultiMon}" />
+                        </StackPanel>
+
+                        <TextBlock Text="显示器编号（多显示器时生效，如 0,1；留空为全部）"
+                                   Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <TextBox Width="120" HorizontalAlignment="Left" IsEnabled="False"
+                                 Text="{Binding SelectedProfile.Options.SelectedMonitors, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ===== 重定向 ===== -->
+            <TabItem Header="重定向">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,10,16,16">
+                        <TextBlock Text="设备与资源" Style="{StaticResource SectionTitle}" />
+                        <CheckBox Content="剪贴板" IsChecked="{Binding SelectedProfile.Options.RedirectClipboard}" />
+                        <CheckBox Content="打印机" IsChecked="{Binding SelectedProfile.Options.RedirectPrinters}" />
+                        <CheckBox Content="智能卡" IsChecked="{Binding SelectedProfile.Options.RedirectSmartCards}" />
+                        <CheckBox Content="串行端口（COM）" IsChecked="{Binding SelectedProfile.Options.RedirectComPorts}" />
+                        <CheckBox Content="POS 设备" IsChecked="{Binding SelectedProfile.Options.RedirectPosDevices}" />
+                        <CheckBox Content="本地驱动器" IsChecked="{Binding SelectedProfile.Options.RedirectDrives}" />
+
+                        <TextBlock Text="要重定向的盘符（如 C,D；留空为全部）"
+                                   Style="{StaticResource FieldLabel}" Margin="20,4,0,4" />
+                        <TextBox Width="420" HorizontalAlignment="Left" Margin="20,0,0,0"
+                                 IsEnabled="{Binding SelectedProfile.Options.RedirectDrives}"
+                                 Text="{Binding SelectedProfile.Options.DriveList, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <TextBlock Text="音频" Style="{StaticResource SectionTitle}" Margin="0,16,0,8" />
+                        <ComboBox Width="440" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding AudioOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedProfile.Options.Audio}" />
+                        <CheckBox Content="音频录制（把本机麦克风带进远程会话）" Margin="0,10,0,0"
+                                  IsChecked="{Binding SelectedProfile.Options.AudioCapture}" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ===== 高级 ===== -->
+            <TabItem Header="高级">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,10,16,16">
+                        <TextBlock Text="安全" Style="{StaticResource SectionTitle}" />
+                        <CheckBox Content="忽略服务器证书不匹配（经隧道连接时建议开启）"
+                                  IsChecked="{Binding SelectedProfile.Options.IgnoreServerCertificate}" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="20,0,0,8"
+                                   MaxWidth="420" HorizontalAlignment="Left"
+                                   Text="隧道入口是 127.0.0.x，而服务器证书签发对象是真实主机名，不开这个选项每次连接都会弹证书警告。开启后等同 authentication level:i:0。" />
+
+                        <CheckBox Content="使用网络级别身份验证（CredSSP / NLA）"
+                                  IsChecked="{Binding SelectedProfile.Options.EnableNla}" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="20,0,0,8"
+                                   MaxWidth="420" HorizontalAlignment="Left"
+                                   Text="域环境建议保持开启。若目标机器未开启 NLA，或代理链路下 CredSSP 握手失败，可关闭此项回退到传统 RDP 安全层（会降低安全性）。" />
+
+                        <CheckBox Content="断线自动重连"
+                                  IsChecked="{Binding SelectedProfile.Options.AutoReconnect}" />
+
+                        <TextBlock Text="连接类型（影响压缩与体验策略）"
+                                   Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
+                        <ComboBox Width="440" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding ConnectionTypeOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedProfile.Options.ConnectionType}" />
+
+                        <TextBlock Text="桌面体验" Style="{StaticResource SectionTitle}" Margin="0,16,0,8" />
+                        <CheckBox Content="桌面背景" IsChecked="{Binding SelectedProfile.Options.Wallpaper}" />
+                        <CheckBox Content="字体平滑（ClearType）" IsChecked="{Binding SelectedProfile.Options.FontSmoothing}" />
+                        <CheckBox Content="桌面组合" IsChecked="{Binding SelectedProfile.Options.DesktopComposition}" />
+                        <CheckBox Content="拖动时显示窗口内容" IsChecked="{Binding SelectedProfile.Options.ShowFullWindowDrag}" />
+                        <CheckBox Content="菜单和窗口动画" IsChecked="{Binding SelectedProfile.Options.MenuAnimations}" />
+                        <CheckBox Content="视觉样式（主题）" IsChecked="{Binding SelectedProfile.Options.Themes}" />
+
+                        <TextBlock Text="RemoteApp（留空为完整桌面）"
+                                   Style="{StaticResource SectionTitle}" Margin="0,16,0,8" />
+                        <TextBox Width="440" HorizontalAlignment="Left"
+                                 Text="{Binding SelectedProfile.Options.AlternateShell, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="例如 notepad.exe 或 C:\Tools\app.exe" />
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Text="填写后连接会直接启动该程序而非完整桌面，需要目标端已配置允许 RemoteApp 会话。" />
+
+                        <Separator Margin="0,16,0,10" Width="440" HorizontalAlignment="Left" />
+                        <Button Content="改用系统 mstsc 在新窗口打开"
+                                Style="{StaticResource LinkButton}"
+                                HorizontalAlignment="Left"
+                                Click="OnOpenExternalClick" />
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Text="备选方案：万一内嵌控件在你的系统上不可用（例如精简版镜像缺少 mstscax.dll），用它可以退回原生 mstsc。" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+        </TabControl>
+    </Grid>
+</UserControl>

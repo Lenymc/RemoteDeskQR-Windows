@@ -1,0 +1,127 @@
+<Window x:Class="RemoteDesk.App.Views.FullscreenBubble"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="15" Height="30"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False"
+        Topmost="True" WindowStartupLocation="Manual"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display">
+
+    <!-- 贴在界面右缘的那颗半透明气泡：常态、最大化、全屏都是同一形态。
+         它必须是一个独立窗口，不能画在主窗口里：主窗口里内嵌的 RDP 控件是 HwndHost
+         子窗口，任何 WPF 元素都会被它盖住（空域问题）。
+         形状规则：窗口贴着界面右边，Border 用负的右 Margin 多伸出「半径」那么多，
+         伸出去的部分被窗口边缘裁掉，看起来就是贴在边上的半个圆。
+
+         功能面板复刻 Android 版：右侧一列竖状图标工具栏，点任一项在它左侧级联展开
+         二级选项列表；浅色圆角卡片、选项带 ●/○ 选中标记、点完即收起。 -->
+
+    <Window.Resources>
+        <!-- 一级工具栏行：图标 + 短文字，选中行淡蓝底 -->
+        <Style x:Key="MenuTool" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#FF1A2332" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ToolBg" Background="{TemplateBinding Background}"
+                                CornerRadius="7" Padding="8,4">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ToolBg" Property="Background" Value="#FFE9EEF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 二级选项行：选中项蓝色加粗，前缀 ●；未选中 ○ -->
+        <Style x:Key="MenuItem" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#FF1A2332" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ItemBg" Background="{TemplateBinding Background}"
+                                CornerRadius="6" Padding="6,7">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ItemBg" Property="Background" Value="#FFE9EEF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="Root">
+        <!-- 气泡本体：贴边的小半圆，里面一颗静止圆点，只是「这里可以点」的把手，同时兼作延迟指示灯。
+             手势：单击 / 双击 / 右键各执行全局设置里配置的动作，按住拖动换位置。 -->
+        <Border x:Name="Bubble" Height="30" HorizontalAlignment="Left" VerticalAlignment="Center"
+                CornerRadius="15" Background="#8010171F" BorderBrush="#59FFFFFF" BorderThickness="1"
+                Margin="0,0,-15,0"
+                MouseEnter="OnBubbleMouseEnter" MouseLeave="OnBubbleMouseLeave"
+                MouseLeftButtonDown="OnBubbleMouseDown" MouseMove="OnBubbleMouseMove"
+                MouseLeftButtonUp="OnBubbleMouseUp" MouseRightButtonUp="OnBubbleMouseRightUp"
+                Cursor="SizeAll">
+            <Grid>
+                <!-- 气泡背景现在是主机卡片的颜色，圆点加一圈暗描边，浅色底上也不会糊掉 -->
+                <Ellipse x:Name="QualityDot" Width="6" Height="6" Fill="#C6CEDA"
+                         Stroke="#66000000" StrokeThickness="1"
+                         HorizontalAlignment="Left" Margin="5,0,0,0" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <!-- 功能面板：Popup 是独立顶层窗口，同样压得住 RDP 控件。
+             StaysOpen 必须为 True：False 会让 Popup 打开时捕获鼠标，悬停弹出后再点气泡，
+             第一下只会被 Popup 拿去关自己，单击/双击手势全被吞掉。关闭交给悬停离开计时器。 -->
+        <Popup x:Name="PanelHost" StaysOpen="True" AllowsTransparency="True" Placement="Left"
+               PlacementTarget="{Binding ElementName=Bubble}" HorizontalOffset="-6" VerticalOffset="0">
+            <Grid x:Name="MenuRoot" MouseEnter="OnPanelMouseEnter" MouseLeave="OnPanelMouseLeave">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 二级：在一级栏左侧级联展开，标题随一级切换 -->
+                <Border x:Name="SubmenuRoot" Grid.Column="0" Width="196" Margin="0,0,8,0"
+                        Background="#FFF8F9FC" BorderBrush="#22000000" BorderThickness="1"
+                        CornerRadius="12" Padding="10"
+                        Visibility="Collapsed">
+                    <StackPanel>
+                        <Grid>
+                            <TextBlock x:Name="SubmenuTitle" Text="" FontSize="12.5"
+                                       FontWeight="SemiBold" Foreground="#FF1A2332"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="PanelLatency" Text="" FontSize="10.5"
+                                       Foreground="#FF6B7280" HorizontalAlignment="Right"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                        <Border Height="1" Background="#FFE3E8F0" Margin="0,8,0,4" />
+                        <StackPanel x:Name="SubmenuItems" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 一级：竖状单列，每行一个线性图标 + 短文字 -->
+                <Border x:Name="ToolbarRoot" Grid.Column="1" Width="116"
+                        Background="#FFF8F9FC" BorderBrush="#22000000" BorderThickness="1"
+                        CornerRadius="12" Padding="6">
+                    <StackPanel x:Name="ToolbarItems" />
+                </Border>
+            </Grid>
+        </Popup>
+    </Grid>
+</Window>

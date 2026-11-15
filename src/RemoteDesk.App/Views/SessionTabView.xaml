@@ -1,0 +1,33 @@
+<UserControl x:Class="RemoteDesk.App.Views.SessionTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
+             FontFamily="Microsoft YaHei UI, Segoe UI">
+
+    <!-- 会话页只剩桌面区：连接状态与「重新连接 / 断开」已并入主窗口底部状态栏，
+         不再占用画面上方的垂直空间。 -->
+    <Grid Background="#0F1115">
+        <wfi:WindowsFormsHost x:Name="FormsHost" Visibility="Collapsed" />
+
+        <Border x:Name="Overlay" Background="#141821">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520">
+                <TextBlock x:Name="OverlayTitle" Text="正在建立远程桌面连接…"
+                           Foreground="#E5E7EB" FontSize="16" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" />
+                <TextBlock x:Name="OverlayDetail" Foreground="#8B94A3" FontSize="12"
+                           TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
+                    <Button x:Name="OverlayReconnectButton" Content="重新连接"
+                            Style="{StaticResource DarkPrimaryButton}" Click="OnReconnectClick"
+                            Margin="0,0,8,0" Visibility="Collapsed" />
+                    <Button x:Name="OverlayExternalButton" Content="用系统远程桌面打开"
+                            Style="{StaticResource DarkPrimaryButton}" Click="OnExternalClick"
+                            Margin="0,0,8,0" Visibility="Collapsed"
+                            ToolTip="内嵌控件不可用时，改用系统自带 mstsc 连接同一台主机（代理隧道照常生效）" />
+                    <Button Content="关闭此标签页" Style="{StaticResource DarkToolButton}"
+                            Click="OnDisconnectClick" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>
