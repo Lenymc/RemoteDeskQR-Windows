@@ -1524,7 +1524,7 @@ public partial class MainWindow : Window
         }
 
         var options = profile.Options;
-        // 手动选分辨率与远程缩放互斥：选定后退出缩放档位，避免 ResolveDisplaySize 仍按倍率缩小。
+        // 手动选分辨率时把缩放档位复位：两者都会改变画面尺寸，一起生效容易互相抵消。
         options.ScalePercent = 100;
         var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
 
