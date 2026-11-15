@@ -268,6 +268,23 @@ public sealed class EmbeddedSession : IAsyncDisposable
     {
         var o = Profile.Options;
 
+        // 远程缩放属于建链期协商项：按倍率缩小「请求的远端桌面尺寸」，控件再用
+        // SmartSizing 铺满本机窗口，视觉上就是放大。基准始终取控件当前 ClientSize，
+        // 所以反复重连、切换窗口尺寸都不会累积（对齐 Android 版 desktopScale 的语义）。
+        if (o.ScalePercent > 100)
+        {
+            var scaled = Host.ClientSize;
+            if (scaled.Width >= MinDimension && scaled.Height >= MinDimension)
+            {
+                var factor = o.ScalePercent / 100.0;
+                return (ClampDimension((int)(scaled.Width / factor)),
+                        ClampDimension((int)(scaled.Height / factor)));
+            }
+
+            // 控件还没布局好时，退回选中档位时写进配置里的兜底尺寸。
+            return (ClampDimension(o.DesktopWidth), ClampDimension(o.DesktopHeight));
+        }
+
         if (!o.DynamicResolution)
         {
             return (ClampDimension(o.DesktopWidth), ClampDimension(o.DesktopHeight));
@@ -350,11 +367,14 @@ public sealed class EmbeddedSession : IAsyncDisposable
     /// <summary>
     /// 连接刚建立时补一次分辨率同步：Connect 之前设在控件上的 DesktopWidth/Height
     /// 有时不会真正下发到远端，这里在 Connected 之后强推一次，保证远端画布与控件一致。
+    /// 远程缩放档位下 DynamicResolution 是关的，但缩小的请求尺寸同样要靠这一下推下去，
+    /// 所以缩放场景也放行（固定分辨率的既有行为不变）。
     /// </summary>
     private void ReapplyDisplaySize()
     {
+        var scaled = Profile.Options.ScalePercent > 100;
         if (State != RemoteSessionState.Connected
-            || !Profile.Options.DynamicResolution
+            || (!Profile.Options.DynamicResolution && !scaled)
             || Host.Ocx is not { } ocx
             || _displayWidth < MinDimension
             || _displayHeight < MinDimension)

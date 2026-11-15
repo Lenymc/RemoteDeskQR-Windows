@@ -23,6 +23,7 @@ public sealed class RdpOptions : ObservableObject
     private bool _useMultiMon;
     private int _colorDepth = 32;
     private bool _dynamicResolution = true;
+    private int _scalePercent = 100;
     private string _selectedMonitors = string.Empty;
 
     private bool _redirectClipboard = true;
@@ -83,6 +84,18 @@ public sealed class RdpOptions : ObservableObject
     {
         get => _dynamicResolution;
         set => Set(ref _dynamicResolution, value);
+    }
+
+    /// <summary>
+    /// 远程缩放档位（100 / 125 / 150 / 175）。对齐 Android 版的 desktopScale：
+    /// 属于建链期协商项，连接建立后无法热切换，所以改档位要重连。
+    /// 实现方式是按倍率缩小「请求的远端桌面尺寸」，控件再用 SmartSizing 铺满窗口，
+    /// 视觉上即为放大；100 表示不缩放。
+    /// </summary>
+    public int ScalePercent
+    {
+        get => _scalePercent;
+        set => Set(ref _scalePercent, value is 100 or 125 or 150 or 175 ? value : 100);
     }
 
     /// <summary>多显示器时的显示器编号，例如 "0,1"。留空表示全部。</summary>

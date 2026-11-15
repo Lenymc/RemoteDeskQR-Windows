@@ -837,7 +837,7 @@ public partial class MainWindow : Window
             bubble.SetMode(_fullscreen, _layoutMaximized, canFullscreen: isActive && connected);
             bubble.SyncOptions(profile.Options.DynamicResolution,
                 profile.Options.DesktopWidth, profile.Options.DesktopHeight,
-                profile.Options.ColorDepth);
+                profile.Options.ColorDepth, profile.Options.ScalePercent);
 
             // 掉线的那颗先把圆点转灰，别一直挂着上一个绿色
             if (!connected)
@@ -1056,8 +1056,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 远程缩放（对齐 Android 版）：按倍率缩小请求的桌面尺寸，控件把它等比铺满本机窗口，
-    /// 视觉上就是放大。基准始终取控件当前 ClientSize（不受远端桌面尺寸影响），所以反复切换不会累积。
+    /// 远程缩放（对齐 Android 版）：按倍率缩小「请求的远端桌面尺寸」，控件再用 SmartSizing
+    /// 等比铺满本机窗口，视觉上就是放大。缩放属于 RDP 建链期协商项，连接建立后热切换无效
+    /// （旧实现调 UpdateSessionDisplaySettings 会被控件/服务端忽略，看起来就是「不生效」），
+    /// 因此选中档位后落盘并自动重连；100% 恢复「跟随窗口尺寸」。
     /// </summary>
     private async Task ApplyScaleAsync(int percent)
     {
@@ -1066,29 +1068,42 @@ public partial class MainWindow : Window
             return;
         }
 
-        var factor = Math.Clamp(percent, 100, 175) / 100.0;
-        var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
-        var size = session?.Host.ClientSize ?? System.Drawing.Size.Empty;
-
-        if (size.Width < 200 || size.Height < 200)
+        var options = profile.Options;
+        if (options.ScalePercent == percent)
         {
-            bubble.Note("当前会话还没有可用画面，缩放将在下次连接生效");
+            bubble.SetScalePercent(percent);
             return;
         }
 
-        var width = (int)(size.Width / factor);
-        var height = (int)(size.Height / factor);
+        var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
+        var size = session?.Host.ClientSize ?? System.Drawing.Size.Empty;
 
-        profile.Options.DynamicResolution = false;
-        profile.Options.DesktopWidth = width;
-        profile.Options.DesktopHeight = height;
+        // 先把按当前控件尺寸算出的请求尺寸写进配置，作为控件尚未布局好时的兜底值。
+        if (percent > 100 && size.Width >= 200 && size.Height >= 200)
+        {
+            var factor = percent / 100.0;
+            options.DesktopWidth = (int)(size.Width / factor);
+            options.DesktopHeight = (int)(size.Height / factor);
+        }
 
-        var applied = session?.ForceDisplaySize(width, height) ?? false;
-        bubble.Note(applied ? $"远程缩放 {percent}%（{width}×{height}）" : $"远程缩放 {percent}% 已记录，下次连接生效");
-        bubble.SetScalePercent(percent);
+        options.ScalePercent = percent;
+        // 缩放档位要固定住缩小的远端桌面；100% 则恢复自适应跟随窗口。
+        options.DynamicResolution = percent <= 100;
+
         _vm.Save();
+        bubble.SetScalePercent(percent);
         SyncBubbleOptions();
-        await Task.CompletedTask;
+
+        if (session is not { State: RemoteSessionState.Connected })
+        {
+            FlashStatus($"远程缩放 {percent}% 已记录，下次连接生效", true, null);
+            return;
+        }
+
+        FlashStatus($"远程缩放 {percent}%：正在重新连接…", true, null);
+        await ReconnectAsync(profile);
+        SyncBubbleOptions();
+        FlashStatus($"远程缩放 {percent}% 已生效", true, null);
     }
 
     /// <summary>会话已经关掉的气泡：收起来并从字典里摘掉。</summary>
@@ -1471,13 +1486,13 @@ public partial class MainWindow : Window
     {
         if (_activeKey is not ConnectionProfile profile)
         {
-            ActiveBubble?.SyncOptions(true, 0, 0, 0);
+            ActiveBubble?.SyncOptions(true, 0, 0, 0, 100);
             return;
         }
 
         ActiveBubble?.SyncOptions(profile.Options.DynamicResolution,
             profile.Options.DesktopWidth, profile.Options.DesktopHeight,
-            profile.Options.ColorDepth);
+            profile.Options.ColorDepth, profile.Options.ScalePercent);
     }
 
     /// <summary>气泡里选了分辨率：0×0 表示回到跟随窗口。</summary>
@@ -1489,6 +1504,8 @@ public partial class MainWindow : Window
         }
 
         var options = profile.Options;
+        // 手动选分辨率与远程缩放互斥：选定后退出缩放档位，避免 ResolveDisplaySize 仍按倍率缩小。
+        options.ScalePercent = 100;
         var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
 
         if (size.Width <= 0 || size.Height <= 0)

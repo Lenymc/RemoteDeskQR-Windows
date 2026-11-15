@@ -798,14 +798,17 @@ public partial class FullscreenBubble : Window
     public void ClosePanel() => CloseMenu();
 
     /// <summary>把配置里当前的值记下来（自适应 / 固定分辨率、色深），二级列表展开时才画选中标记。</summary>
-    public void SyncOptions(bool autoResolution, int width, int height, int depth)
+    public void SyncOptions(bool autoResolution, int width, int height, int depth,
+        int scalePercent = 100)
     {
         _autoResolution = autoResolution;
         _desktopWidth = width;
         _desktopHeight = height;
         _colorDepth = depth;
+        // 缩放档位随连接配置回灌，新会话 / 重启后菜单里的选中标记才不会退回 100%。
+        _scalePercent = scalePercent is 100 or 125 or 150 or 175 ? scalePercent : 100;
 
-        if (_activeTool >= 0 && Tools[_activeTool].Kind == ToolKind.Display)
+        if (_activeTool >= 0 && Tools[_activeTool].Kind is ToolKind.Display or ToolKind.View)
         {
             OpenSubmenu(_activeTool);
         }
@@ -964,18 +967,43 @@ public partial class FullscreenBubble : Window
         SubmenuRoot.Visibility = Visibility.Visible;
     }
 
-    /// <summary>一条二级选项：选中项 ● + 蓝色加粗，未选中 ○ + 深色。</summary>
+    /// <summary>
+    /// 一条二级选项：选中项 ● + 蓝色加粗，未选中 ○ + 深色。
+    /// 圆点单独占一列固定宽度，文字从同一条竖线起排——不能把「● 」「○  」拼进
+    /// 同一个 TextBlock，两种前缀的空格数与字形宽度不同，选中行会明显左右错位。
+    /// </summary>
     private void AddItem(string text, bool selected, Action onClick)
     {
-        var label = new TextBlock
+        var ink = selected ? MenuAccent : MenuDark;
+
+        var mark = new TextBlock
         {
-            Text = (selected ? "● " : "○  ") + text,
-            Foreground = selected ? MenuAccent : MenuDark,
-            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            Text = selected ? "●" : "○",
+            Foreground = ink,
             FontSize = 12.5,
+            Width = 18,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
         };
 
-        var button = new Button { Style = (Style)FindResource("MenuItem"), Content = label };
+        var caption = new TextBlock
+        {
+            Text = text,
+            Foreground = ink,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(mark, 0);
+        Grid.SetColumn(caption, 1);
+        row.Children.Add(mark);
+        row.Children.Add(caption);
+
+        var button = new Button { Style = (Style)FindResource("MenuItem"), Content = row };
         button.Click += (_, _) => RunAndClose(onClick);
         SubmenuItems.Children.Add(button);
     }
