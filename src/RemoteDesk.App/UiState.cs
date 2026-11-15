@@ -57,10 +57,19 @@ internal sealed class UiState
     /// 没有记录的用 BubbleOnLeft 兜底。</summary>
     public Dictionary<string, bool> BubbleSides { get; set; } = new();
 
+    /// <summary>透明度语义版本：1 起字段存「透明程度」而非旧版的不透明度 alpha。</summary>
+    public const int BubbleOpacitySchemaVersion = 1;
+
     public const double DefaultBubbleOpacity = 0.5;
 
-    /// <summary>气泡的 alpha 系数（0.1 ~ 1.0，等于 1 - 面板上的透明度），在气泡面板里可调。</summary>
-    public double BubbleOpacity { get; set; } = 0.5;
+    /// <summary>
+    /// 气泡透明程度：0 = 完全不透明，0.9 = 最透明（仍保留 10% 底色便于定位）。
+    /// 与 Android 版 ui.json 同名同义，气泡面板「气泡 → 透明度」和全局设置滑杆共用这一份。
+    /// </summary>
+    public double BubbleOpacity { get; set; } = DefaultBubbleOpacity;
+
+    /// <summary>旧 ui.json 没有这个字段（=0），Load 时据此把 alpha 反转成透明程度。</summary>
+    public int BubbleOpacityVersion { get; set; }
 
     /// <summary>
     /// 全局代理：勾了「使用全局代理」的主机都走这一份配置。
@@ -124,6 +133,24 @@ internal sealed class UiState
             // 手改过界的值收敛一下，避免计时器拿到负数或超大数
             state.BubbleHoverDelayMs = Math.Clamp(state.BubbleHoverDelayMs, 0, 10000);
 
+            // 旧版 ui.json 存的是「不透明度 alpha」(0.1~1.0)，新版统一存「透明程度」(0~0.9)。
+            // 反转后视觉观感保持不变（0.5 尤其对称）。
+            var migrated = state.BubbleOpacityVersion < BubbleOpacitySchemaVersion;
+            if (migrated)
+            {
+                state.BubbleOpacity = 1.0 - state.BubbleOpacity;
+            }
+
+            state.BubbleOpacityVersion = BubbleOpacitySchemaVersion;
+            state.BubbleOpacity = ClampTransparency(state.BubbleOpacity);
+
+            // 必须当场落盘一次：只在内存里改的话，非 0.5 的值会在每次启动时来回反转。
+            // 写出去的是等价的新语义，气泡观感不变。
+            if (migrated)
+            {
+                state.Save();
+            }
+
             return state;
         }
         catch (Exception)
@@ -131,6 +158,9 @@ internal sealed class UiState
             return new UiState();
         }
     }
+
+    /// <summary>透明程度上限 90%：完全透明会让气泡找不着，始终留 10% 底色。</summary>
+    public static double ClampTransparency(double value) => Math.Clamp(value, 0, 0.9);
 
     public void Save()
     {
@@ -141,6 +171,10 @@ internal sealed class UiState
             {
                 Directory.CreateDirectory(dir);
             }
+
+            // 写出去的一律是新版语义，避免「新建对象 version 还是 0」被下次 Load 误判成旧配置
+            BubbleOpacityVersion = BubbleOpacitySchemaVersion;
+            BubbleOpacity = ClampTransparency(BubbleOpacity);
 
             File.WriteAllText(FilePath, JsonSerializer.Serialize(this));
         }

@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace RemoteDesk.App.Views;
@@ -11,7 +12,7 @@ namespace RemoteDesk.App.Views;
 /// 贴在界面右缘的那颗半透明小气泡：常态、最大化、全屏都显示，且形态一致——都是被边缘裁掉一半的半圆。
 /// 一个已连接的会话一颗气泡，竖着排在右缘，颜色取自这台主机在首页卡片上的颜色。
 /// 手势：单击 / 双击 / 右键各绑定一个可配置动作（全局设置里选），按住拖动换位置。
-/// 面板里固定三个按钮「全屏 / 恢复 / 最小化」。
+/// 功能面板复刻 Android 版：竖状图标一级栏 + 左侧级联二级选项列表。
 ///
 /// 为什么是一个独立窗口而不是主窗口里的元素：主窗口里内嵌的 RDP 控件是 HwndHost
 /// 子窗口，会把同一窗口里的所有 WPF 内容盖住（空域问题）；独立顶层窗口才画得出来。
@@ -89,10 +90,55 @@ public partial class FullscreenBubble : Window
     /// <summary>面板刚被这次点击关掉的时间窗（毫秒）。</summary>
     private const long PanelJustClosedWindow = 400;
 
+    // ================= 两级功能菜单 =================
+
+    private enum ToolKind { Display, Window, View, Bubble, Keyboard, Session }
+
+    /// <summary>一级顺序与 Android 版一致；「模式」是移动端触控/模拟鼠标，Windows 无对应概念故省略。</summary>
+    private static readonly (ToolKind Kind, string Name, string Icon)[] Tools =
+    {
+        (ToolKind.Display, "显示", "M2,3 L22,3 L22,16 L2,16 Z M9,20 L15,20 M12,16 L12,20"),
+        (ToolKind.Window, "窗口", "M3,8 L3,3 L8,3 M16,3 L21,3 L21,8 M21,16 L21,21 L16,21 M8,21 L3,21 L3,16"),
+        (ToolKind.View, "缩放", "M10,3 A7,7 0 1 0 10,17 A7,7 0 1 0 10,3 M15,15 L21,21"),
+        (ToolKind.Bubble, "气泡", "M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 M12,10 A2,2 0 1 0 12,14 A2,2 0 1 0 12,10"),
+        (ToolKind.Keyboard, "键盘", "M2,6 L22,6 L22,18 L2,18 Z M6,10 L6,10 M10,10 L10,10 M14,10 L14,10 M18,10 L18,10 M6,14 L18,14"),
+        (ToolKind.Session, "会话", "M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 M12,7 L12,12 L16,14"),
+    };
+
+    /// <summary>透明度档位（透明程度 %）：0% 完全不透明，90% 最透明，始终留 10% 底色。</summary>
+    private static readonly int[] OpacitySteps = { 0, 20, 40, 60, 80, 90 };
+
+    private static readonly int[] ScaleSteps = { 100, 125, 150, 175 };
+
+    private static readonly (string Name, int Width, int Height)[] Resolutions =
+    {
+        ("自适应", 0, 0), ("1280 × 720", 1280, 720),
+        ("1600 × 900", 1600, 900), ("1920 × 1080", 1920, 1080),
+    };
+
+    private readonly List<Button> _toolButtons = new();
+    private TextBlock? _keyboardLabel;
+    private int _activeTool = -1;
+
+    private static readonly SolidColorBrush MenuAccent = new(Color.FromRgb(0x25, 0x63, 0xEB));
+    private static readonly SolidColorBrush MenuDark = new(Color.FromRgb(0x1A, 0x23, 0x32));
+    private static readonly SolidColorBrush MenuSelectedBg = new(Color.FromRgb(0xE3, 0xEB, 0xFB));
+
+    // 当前选项状态（由主窗口 SyncOptions / SetMode / SetOpacity 灌进来，绘制二级列表时读它们）
+    private bool _autoResolution = true;
+    private int _desktopWidth;
+    private int _desktopHeight;
+    private int _colorDepth = 32;
+    private int _scalePercent = 100;
+    private bool _fullscreenEnabled = true;
+    private bool _restoreEnabled;
+    private bool _keyboardVisible;
+
     public FullscreenBubble()
     {
         InitializeComponent();
         PanelHost.Closed += (_, _) => _panelClosedAt = Environment.TickCount64;
+        BuildToolbar();
     }
 
     /// <summary>测一次延迟，返回毫秒；拿不到返回 null（没连会话、探测失败）。只在面板打开时用。</summary>
@@ -109,13 +155,22 @@ public partial class FullscreenBubble : Window
     /// <summary>拖动松手：位置变了，主窗口要把整串气泡重新排一遍并记住。</summary>
     public event EventHandler? PositionChanged;
 
-    /// <summary>气泡透明度被拖动（传出的是 alpha 系数 0.1 ~ 1.0），由主窗口负责记住。</summary>
+    /// <summary>气泡透明度被选中（传出的是透明程度 0 ~ 0.9），由主窗口负责记住并灌给所有气泡。</summary>
     public event EventHandler<double>? OpacityChosen;
 
     /// <summary>选了固定分辨率（Width/Height 为 0 表示回到跟随窗口）。</summary>
     public event EventHandler<Size>? ResolutionChosen;
 
     public event EventHandler<int>? ColorDepthChosen;
+
+    /// <summary>选了远程缩放档位（100 / 125 / 150 / 175）。</summary>
+    public event EventHandler<int>? ScaleChosen;
+
+    /// <summary>会话菜单里的操作，主窗口负责执行。</summary>
+    public event EventHandler<BubbleSessionAction>? SessionActionChosen;
+
+    /// <summary>「键盘」一级项：请求打开 / 关闭系统屏幕键盘，参数是目标可见状态。</summary>
+    public event EventHandler<bool>? KeyboardToggleRequested;
 
     /// <summary>手势触发了可配置动作：统一交给主窗口分派，气泡自己不决定做什么。</summary>
     public event EventHandler<BubbleAction>? ActionRequested;
@@ -215,14 +270,13 @@ public partial class FullscreenBubble : Window
     // ================= 外观：主机名 + 卡片底色 =================
 
     /// <summary>
-    /// 绑到一台主机：面板标题用主机名，气泡底色用这台主机在首页九宫格上的卡片色，
+    /// 绑到一台主机：气泡底色用这台主机在首页九宫格上的卡片色，
     /// 这样右侧一串气泡一眼就能和首页贴片对上号。
     /// 不设 ToolTip：悬停时不再弹出那行白色说明文字。
     /// </summary>
     public void SetHost(string title, string colorHex)
     {
         HostTitle = title;
-        PanelTitle.Text = title;
         SetBaseColor(ParseHex(colorHex, _baseColor));
     }
 
@@ -323,7 +377,7 @@ public partial class FullscreenBubble : Window
 
     public void HideBubble()
     {
-        PanelHost.IsOpen = false;
+        CloseMenu();
         _clickTimer?.Stop();
         _hoverOpenTimer?.Stop();
         _hoverCloseTimer?.Stop();
@@ -438,7 +492,7 @@ public partial class FullscreenBubble : Window
             _clickTimer?.Stop();
             if (DoubleClickAction != BubbleAction.Menu)
             {
-                PanelHost.IsOpen = false;
+                CloseMenu();
             }
 
             Bubble.ReleaseMouseCapture();
@@ -606,22 +660,36 @@ public partial class FullscreenBubble : Window
     {
         if (PanelHost.IsOpen)
         {
-            PanelHost.IsOpen = false;
+            CloseMenu();
             return;
         }
 
         OpenPanel();
     }
 
-    /// <summary>弹出功能面板（右键与悬停共用），不切换当前会话。</summary>
+    /// <summary>弹出功能面板（右键与悬停共用），不切换当前会话。默认只展开一级栏。</summary>
     private void OpenPanel()
     {
         PanelHost.Placement = _onRight ? PlacementMode.Left : PlacementMode.Right;
         PanelHost.HorizontalOffset = _onRight ? -6 : 6;
         PanelHost.VerticalOffset = 0;
+
+        // 贴左缘时把整块菜单镜像：工具栏仍然紧挨气泡，二级列表在它外侧。
+        Grid.SetColumn(ToolbarRoot, _onRight ? 1 : 0);
+        Grid.SetColumn(SubmenuRoot, _onRight ? 0 : 1);
+        SubmenuRoot.Margin = _onRight ? new Thickness(0, 0, 8, 0) : new Thickness(8, 0, 0, 0);
+
+        ResetSubmenu();
         PanelLatency.Text = _latencyMs is { } ms ? $"建链 {ms} ms" : "建链 —";
         _panelClosedAt = 0;
         PanelHost.IsOpen = true;
+
+        // 点主窗口任意处收起菜单（气泡是独立窗口，点它自己不走这里）
+        if (Owner is Window owner)
+        {
+            owner.PreviewMouseDown -= OnOwnerPreviewMouseDown;
+            owner.PreviewMouseDown += OnOwnerPreviewMouseDown;
+        }
 
         // 已经有值（30 秒一轮的平均）就直接用，保证面板上的数字和圆点颜色同源；
         // 只有还没测过（刚连上就打开面板）才临时测一次
@@ -629,6 +697,28 @@ public partial class FullscreenBubble : Window
         {
             _ = RefreshLatencyAsync();
         }
+    }
+
+    private void OnOwnerPreviewMouseDown(object sender, MouseButtonEventArgs e) => CloseMenu();
+
+    /// <summary>收起整套菜单，并把一级高亮 / 二级列表复位，下次打开回到初始态。</summary>
+    private void CloseMenu()
+    {
+        if (Owner is Window owner)
+        {
+            owner.PreviewMouseDown -= OnOwnerPreviewMouseDown;
+        }
+
+        PanelHost.IsOpen = false;
+        ResetSubmenu();
+    }
+
+    private void ResetSubmenu()
+    {
+        _activeTool = -1;
+        HighlightTool(-1);
+        SubmenuItems.Children.Clear();
+        SubmenuRoot.Visibility = Visibility.Collapsed;
     }
 
     // ================= 悬停弹面板 =================
@@ -699,36 +789,26 @@ public partial class FullscreenBubble : Window
             // 等待期间又被打开（右键）就不抢：交给右键自己管
             if (PanelHost.IsOpen && !_pressed && !_dragging)
             {
-                PanelHost.IsOpen = false;
+                CloseMenu();
             }
         });
         _hoverCloseTimer.Start();
     }
 
-    public void ClosePanel() => PanelHost.IsOpen = false;
+    public void ClosePanel() => CloseMenu();
 
-    /// <summary>把配置里当前的值标到面板上（自适应 / 固定分辨率、色深）。</summary>
+    /// <summary>把配置里当前的值记下来（自适应 / 固定分辨率、色深），二级列表展开时才画选中标记。</summary>
     public void SyncOptions(bool autoResolution, int width, int height, int depth)
     {
-        var selected = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB));
-        var normal = new SolidColorBrush(Color.FromRgb(0x2E, 0x36, 0x46));
-        var selectedFg = Brushes.White;
-        var normalFg = new SolidColorBrush(Color.FromRgb(0xC9, 0xD1, 0xDC));
+        _autoResolution = autoResolution;
+        _desktopWidth = width;
+        _desktopHeight = height;
+        _colorDepth = depth;
 
-        void Mark(Button chip, bool on)
+        if (_activeTool >= 0 && Tools[_activeTool].Kind == ToolKind.Display)
         {
-            chip.Background = on ? selected : normal;
-            chip.Foreground = on ? selectedFg : normalFg;
+            OpenSubmenu(_activeTool);
         }
-
-        Mark(ChipAuto, autoResolution);
-        Mark(Chip720, !autoResolution && width == 1280 && height == 720);
-        Mark(Chip900, !autoResolution && width == 1600 && height == 900);
-        Mark(Chip1080, !autoResolution && width == 1920 && height == 1080);
-
-        Mark(ChipDepth16, depth == 16);
-        Mark(ChipDepth24, depth == 24);
-        Mark(ChipDepth32, depth == 32);
     }
 
     /// <summary>
@@ -743,85 +823,239 @@ public partial class FullscreenBubble : Window
 
     // ================= 透明度 =================
 
-    private double _surfaceOpacity = 0.5;
-    private bool _syncingOpacity;
+    private double _transparency = UiState.DefaultBubbleOpacity;
 
     /// <summary>
-    /// 面板上给用户看的是「透明度」（0% 全不透明 ~ 90% 几乎看不见），内部存的仍是
-    /// alpha 系数 _surfaceOpacity = 1 - 透明度。
+    /// 参数是「透明程度」0 ~ 0.9：0 = 完全不透明，0.9 = 最透明。语义与 Android 版 ui.json 一致，
+    /// 面板档位和全局设置滑杆共用同一份值。
     /// 用 Background 的 alpha 调透明度，而不是设 Window/Border 的 Opacity：
     /// 整块 Opacity 会把面板/圆点一起压暗，只改表面画刷的 alpha 才能做到「背景更透、内容还清楚」。
     /// </summary>
-    public void SetOpacity(double opacity)
+    public void SetOpacity(double transparency)
     {
-        _surfaceOpacity = Math.Clamp(opacity, 0.1, 1.0);
+        _transparency = UiState.ClampTransparency(transparency);
         ApplySurface();
 
-        var transparency = (int)Math.Round((1 - _surfaceOpacity) * 100);
-
-        // 代码回写滑杆时不要再反过来触发一次事件
-        _syncingOpacity = true;
-        OpacitySlider.Value = transparency;
-        _syncingOpacity = false;
-
-        OpacityValue.Text = $"{transparency}%";
+        if (_activeTool >= 0 && Tools[_activeTool].Kind == ToolKind.Bubble)
+        {
+            OpenSubmenu(_activeTool);
+        }
     }
 
     /// <summary>底色（主机卡片色）只改 RGB，透明度只改 A，两层叠起来才是最终表面。</summary>
     private void ApplySurface()
     {
-        var alpha = (byte)Math.Round(255 * _surfaceOpacity);
+        var alphaRatio = 1.0 - _transparency;
+        var alpha = (byte)Math.Round(255 * alphaRatio);
         Bubble.Background = new SolidColorBrush(
             Color.FromArgb(alpha, _baseColor.R, _baseColor.G, _baseColor.B));
 
         // 当前显示的那颗白边更实更粗，一眼能看出点哪颗是现在这块屏
         var edgeBase = _isActive ? 0xE6 : 0x59;
-        var edge = (byte)Math.Clamp(Math.Round(edgeBase * (_surfaceOpacity / 0.5)), 0x1C, 0xFF);
+        var edge = (byte)Math.Clamp(Math.Round(edgeBase * (alphaRatio / 0.5)), 0x1C, 0xFF);
         Bubble.BorderBrush = new SolidColorBrush(Color.FromArgb(edge, _borderColor.R, _borderColor.G, _borderColor.B));
         Bubble.BorderThickness = new Thickness(_isActive ? 2 : 1);
     }
 
-    private void OnOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    // ================= 菜单构建与分派 =================
+
+    /// <summary>一级工具栏：一行一个线性图标 + 短文字，顺序与 Android 版一致。</summary>
+    private void BuildToolbar()
     {
-        if (_syncingOpacity || !IsLoaded)
+        for (var i = 0; i < Tools.Length; i++)
         {
+            var index = i;
+            var row = new Grid { Height = 42 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = new Path
+            {
+                Data = Geometry.Parse(Tools[i].Icon),
+                Stroke = new SolidColorBrush(Color.FromRgb(0x4B, 0x55, 0x63)),
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                Stretch = Stretch.Uniform,
+                Width = 20,
+                Height = 20,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(icon, 0);
+            row.Children.Add(icon);
+
+            var label = new TextBlock
+            {
+                Text = Tools[i].Name,
+                FontSize = 12.5,
+                Foreground = MenuDark,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(label, 2);
+            row.Children.Add(label);
+
+            if (Tools[i].Kind == ToolKind.Keyboard)
+            {
+                _keyboardLabel = label;
+            }
+
+            var button = new Button
+            {
+                Style = (Style)FindResource("MenuTool"),
+                Content = row,
+            };
+            button.Click += (_, _) => OnToolClick(index);
+            _toolButtons.Add(button);
+            ToolbarItems.Children.Add(button);
+        }
+    }
+
+    /// <summary>「键盘」是单击开关，不展开二级；其余一级项在左侧展开对应选项列表。</summary>
+    private void OnToolClick(int index)
+    {
+        if (Tools[index].Kind == ToolKind.Keyboard)
+        {
+            var next = !_keyboardVisible;
+            SetKeyboardVisible(next);
+            KeyboardToggleRequested?.Invoke(this, next);
+            CloseMenu();
             return;
         }
 
-        SetOpacity(1 - e.NewValue / 100.0);
-        OpacityChosen?.Invoke(this, _surfaceOpacity);
+        OpenSubmenu(index);
     }
 
-    private void OnResolutionClick(object sender, RoutedEventArgs e)
+    public void SetKeyboardVisible(bool visible)
     {
-        if (sender is not Button { Tag: string tag })
+        _keyboardVisible = visible;
+        if (_keyboardLabel is not null)
         {
-            return;
-        }
-
-        var parts = tag.Split('x');
-        var size = new Size(int.Parse(parts[0]), int.Parse(parts[1]));
-        ResolutionChosen?.Invoke(this, size);
-    }
-
-    private void OnDepthClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string tag } && int.TryParse(tag, out var depth))
-        {
-            ColorDepthChosen?.Invoke(this, depth);
+            _keyboardLabel.Foreground = visible ? MenuAccent : MenuDark;
+            _keyboardLabel.FontWeight = visible ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
 
-    private void OnMinimizeClick(object sender, RoutedEventArgs e)
+    private void HighlightTool(int index)
     {
-        PanelHost.IsOpen = false;
+        for (var i = 0; i < _toolButtons.Count; i++)
+        {
+            _toolButtons[i].Background = i == index ? MenuSelectedBg : Brushes.Transparent;
+        }
+    }
+
+    private void OpenSubmenu(int index)
+    {
+        _activeTool = index;
+        HighlightTool(index);
+        SubmenuTitle.Text = Tools[index].Name;
+        SubmenuItems.Children.Clear();
+
+        switch (Tools[index].Kind)
+        {
+            case ToolKind.Display: FillDisplay(); break;
+            case ToolKind.Window: FillWindow(); break;
+            case ToolKind.View: FillView(); break;
+            case ToolKind.Bubble: FillBubble(); break;
+            case ToolKind.Session: FillSession(); break;
+        }
+
+        SubmenuRoot.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>一条二级选项：选中项 ● + 蓝色加粗，未选中 ○ + 深色。</summary>
+    private void AddItem(string text, bool selected, Action onClick)
+    {
+        var label = new TextBlock
+        {
+            Text = (selected ? "● " : "○  ") + text,
+            Foreground = selected ? MenuAccent : MenuDark,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            FontSize = 12.5,
+        };
+
+        var button = new Button { Style = (Style)FindResource("MenuItem"), Content = label };
+        button.Click += (_, _) => RunAndClose(onClick);
+        SubmenuItems.Children.Add(button);
+    }
+
+    /// <summary>点选项应用并收起整套菜单，与 Android 版一致。</summary>
+    private void RunAndClose(Action action)
+    {
+        CloseMenu();
         RefocusOwner();
-        MinimizeRequested?.Invoke(this, EventArgs.Empty);
+        action();
     }
 
-    private void OnFullscreenClick(object sender, RoutedEventArgs e) => InvokeFullscreen();
+    private void FillDisplay()
+    {
+        foreach (var r in Resolutions)
+        {
+            var selected = r.Width == 0
+                ? _autoResolution
+                : !_autoResolution && _desktopWidth == r.Width && _desktopHeight == r.Height;
+            var size = new Size(r.Width, r.Height);
+            AddItem("分辨率 · " + r.Name, selected, () => ResolutionChosen?.Invoke(this, size));
+        }
 
-    private void OnRestoreClick(object sender, RoutedEventArgs e) => InvokeRestore();
+        foreach (var depth in new[] { 16, 24, 32 })
+        {
+            var selected = _colorDepth == depth;
+            var value = depth;
+            AddItem($"色深 · {value} 位", selected, () => ColorDepthChosen?.Invoke(this, value));
+        }
+    }
+
+    private void FillWindow()
+    {
+        AddItem("全屏", false, InvokeFullscreen);
+        AddItem("恢复 / 退出全屏", false, InvokeRestore);
+        AddItem("最小化", false, () => MinimizeRequested?.Invoke(this, EventArgs.Empty));
+    }
+
+    private void FillView()
+    {
+        foreach (var percent in ScaleSteps)
+        {
+            var value = percent;
+            AddItem($"远程缩放 · {value}%", _scalePercent == value,
+                () => ScaleChosen?.Invoke(this, value));
+        }
+    }
+
+    private void FillBubble()
+    {
+        var current = (int)Math.Round(_transparency * 100);
+        foreach (var step in OpacitySteps)
+        {
+            var value = step;
+            // 用户要求：0% 只写「透明度 0%」，不再附加「（不透明）」注释
+            AddItem($"透明度 {value}%", Math.Abs(current - value) <= 5, () =>
+            {
+                var t = UiState.ClampTransparency(value / 100.0);
+                SetOpacity(t);
+                OpacityChosen?.Invoke(this, t);
+            });
+        }
+    }
+
+    private void FillSession()
+    {
+        AddItem("重新连接", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.Reconnect));
+        AddItem("断开", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.Disconnect));
+        AddItem("复制隧道地址", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.CopyEndpoint));
+    }
+
+    /// <summary>主窗口应用缩放档位后回灌，二级列表里的选中标记才跟着走。</summary>
+    public void SetScalePercent(int percent)
+    {
+        _scalePercent = percent;
+        if (_activeTool >= 0 && Tools[_activeTool].Kind == ToolKind.View)
+        {
+            OpenSubmenu(_activeTool);
+        }
+    }
 
     /// <summary>
     /// 点完面板里的按钮把焦点还给主窗口：气泡是独立窗口，点一下焦点就跑到它身上，
@@ -837,37 +1071,41 @@ public partial class FullscreenBubble : Window
 
     internal void InvokeFullscreen()
     {
-        if (!FullscreenAction.IsEnabled)
+        if (!_fullscreenEnabled)
         {
             return;
         }
 
-        PanelHost.IsOpen = false;
+        CloseMenu();
         RefocusOwner();
         FullscreenRequested?.Invoke(this, EventArgs.Empty);
     }
 
     internal void InvokeRestore()
     {
-        if (!RestoreAction.IsEnabled)
+        if (!_restoreEnabled)
         {
             return;
         }
 
-        PanelHost.IsOpen = false;
+        CloseMenu();
         RefocusOwner();
         RestoreRequested?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
-    /// 三个按钮的位置固定不变，只按当前模式改可用性：
-    /// 已全屏时「全屏」没意义，常态时「恢复」没意义。
+    /// 只按当前模式记下两个动作的可用性：已全屏时「全屏」没意义，常态时「恢复」没意义。
     /// canFullscreen 还要带「这颗是当前显示的主机」——别的气泡上点全屏没意义。
     /// </summary>
     public void SetMode(bool fullscreen, bool maximized, bool canFullscreen)
     {
-        FullscreenAction.IsEnabled = canFullscreen && !fullscreen;
-        RestoreAction.IsEnabled = fullscreen || maximized;
+        _fullscreenEnabled = canFullscreen && !fullscreen;
+        _restoreEnabled = fullscreen || maximized;
+
+        if (_activeTool >= 0 && Tools[_activeTool].Kind == ToolKind.Window)
+        {
+            OpenSubmenu(_activeTool);
+        }
     }
 
     // ================= 自检钩子 =================
@@ -875,7 +1113,7 @@ public partial class FullscreenBubble : Window
     internal void TogglePanelForTest() => TogglePanel();
 
     internal (bool Fullscreen, bool Restore, bool Minimize) ActionStates =>
-        (FullscreenAction.IsEnabled, RestoreAction.IsEnabled, MinimizeAction.IsEnabled);
+        (_fullscreenEnabled, _restoreEnabled, true);
 
     /// <summary>自检用：当前圆点填充色（#AARRGGBB）。</summary>
     internal string DotColorHex =>

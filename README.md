@@ -5,15 +5,9 @@
 1. **可以配置 HTTP / SOCKS 代理，通过代理访问内网远程主机**——这是原生 mstsc 做不到的；
 2. **远程画面直接画在程序自己的标签页里**，不弹独立的 mstsc 窗口，可以同时开多个会话来回切换。
 
-![内嵌会话](docs/screenshot-session.png)
-
-![启动首页：九宫格展示已配置的远程主机](docs/screenshot-home.png)
-
-![配置界面](docs/screenshot-main.png)
-
-![最大化布局下的悬浮气泡](docs/screenshot-bubble.png)
-
-> 源码仓库（内网 Gitea，私有）：<http://192.168.43.32:3000/qiao/qr-remote-desktop>
+首次启动不预置任何主机、账号或口令：在「主页 → 新建连接」录入目标信息；目标密码与代理密码
+用 Windows DPAPI 加密后仅保存在本机（`%APPDATA%\RemoteDesk`）。公开快照不含任何内网地址、
+测试凭据、工作日志或历史验收截图。
 
 ---
 
@@ -155,11 +149,11 @@ dotnet run --project src/RemoteDesk.App
 
 ### 配置一个带代理的连接
 
-1. **目标** 页：填目标主机的**内网地址**（例如 `10.20.30.40`）和端口 3389。域名不需要本机解析。
+1. **目标** 页：填目标主机的地址（例如文档示例 `192.0.2.10`）和端口 3389。域名不需要本机解析。
 2. **代理** 页：
    - 想用全局代理：**代理来源**选「使用全局代理」，再到顶栏「设置」的「全局设置」页里配那份代理
    - 想单独配：保持「自定义代理配置」，类型选 `SOCKS5 代理`（内网穿透最通用，推荐），
-     代理服务器填代理的 IP 和端口（例如 `192.168.1.10:1080`），有认证就填账号密码
+     代理服务器填代理的 IP 和端口（例如文档示例 `198.51.100.10:1080`），有认证就填账号密码
    - 保持勾选「由代理解析目标域名」—— 这样即使目标域名只有内网 DNS 认识也能连
 3. 回到**首页右键这张卡片 → 测试连通性**，结果会显示在窗口底部状态栏（不弹窗），能看到建链耗时与卡在哪一段。
 4. **首页右键卡片 → 连接**（或直接单击卡片），画面直接在右侧标签页里出现，密码已填好的话会自动登录。
@@ -170,8 +164,8 @@ dotnet run --project src/RemoteDesk.App
 |---|---|---|
 | 公司 Squid 正向代理 | HTTP | `proxy.corp.local:8080` |
 | 自建 SSH 转 SOCKS（`ssh -D 1080`） | SOCKS5 | `127.0.0.1:1080` |
-| 内网跳板机上的 dante / 3proxy | SOCKS5 | `10.0.0.5:1080` |
-| 老式 SOCKS4 服务 | SOCKS4 | `10.0.0.6:1080` |
+| 内网跳板机上的 dante / 3proxy | SOCKS5 | `198.51.100.5:1080` |
+| 老式 SOCKS4 服务 | SOCKS4 | `198.51.100.6:1080` |
 
 ---
 
@@ -286,7 +280,9 @@ dotnet publish src/RemoteDesk.App -c Release -o publish
 dotnet run --project tests/RemoteDesk.SelfTest
 ```
 
-自测会启动真实的 mock 代理（HTTP、SOCKS5、SOCKS4a）与回显服务器，逐项验证握手字节、认证头、ATYP 取值、隧道双向转发与并发，以及回环地址绑定和 Windows 凭据的写入/读取/覆盖/删除，共 21 项。
+自测会启动真实的 mock 代理（HTTP、SOCKS5、SOCKS4a）与回显服务器，逐项验证握手字节、认证头、ATYP 取值、隧道双向转发与并发，以及回环地址绑定和 Windows 凭据的写入/读取/覆盖/删除，共 21 项。自测用的账号口令均为本地 mock 的占位字符串，不是真实凭据。
+
+下面诊断命令里的地址都是 RFC 5737 文档网段示例（如 `192.0.2.10`），实际使用时由调用方传入真实主机；口令只作为命令行参数临时提供，不要写进仓库或脚本。
 
 ```bash
 # 控件兼容性诊断（换一台电脑连不上时先跑这个，不需要界面、不联网）：
@@ -305,7 +301,7 @@ publish/RemoteDeskQR.exe --ui-stall %TEMP%\rd-stall.txt
 publish/RemoteDeskQR.exe --smoke-test %TEMP%\rd-smoke.txt
 
 # 内嵌会话自检：真连一台主机，确认画面确实渲染在标签页里并截图
-publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-ui.txt <密码>
+publish/RemoteDeskQR.exe --ui-connect 192.0.2.10 3389 user %TEMP%\rd-ui.txt <密码>
 
 # 侧栏拖动自检：注入真实鼠标事件拖分隔条，比对拖动前后侧栏宽度
 publish/RemoteDeskQR.exe --ui-drag %TEMP%\rd-drag.txt 120
@@ -327,7 +323,7 @@ publish/RemoteDeskQR.exe --ui-modes %TEMP%\rd-modes.txt
 
 # 首页 / 最大化连接自检：确认首页九宫格、卡片数、点卡片连上并进入最大化布局；
 # 随后验证「断开后自动重连」与「断开超 15 秒自动退出最大化」
-publish/RemoteDeskQR.exe --ui-home "192.168.43.53" %TEMP%\rd-home.txt
+publish/RemoteDeskQR.exe --ui-home "192.0.2.10" %TEMP%\rd-home.txt
 
 # 窗口几何记忆自检：摆一个特定矩形 → 等防抖落盘 → 新开窗口验证还原 →
 # 再验证「最大化时存的是还原态矩形」。测试前后自动备份并还原 ui.json / profiles.json
@@ -335,12 +331,25 @@ publish/RemoteDeskQR.exe --ui-geom %TEMP%\rd-geom.txt
 
 # 活体会话下的全屏：连上后切最大化布局、全屏、再还原，比对远端分辨率是否跟随；
 # 并在全屏里用气泡面板把远端分辨率改成 1600×900 再切回自适应
-publish/RemoteDeskQR.exe --ui-connect 192.168.1.10 3389 user %TEMP%\rd-fs.txt <密码> --ui-fs
+publish/RemoteDeskQR.exe --ui-connect 192.0.2.10 3389 user %TEMP%\rd-fs.txt <密码> --ui-fs
 ```
 
 ---
 
-## 七、实现要点备忘
+## 七、第三方组件与许可
+
+原创代码采用 **Apache License 2.0**（见 `LICENSE`）。本仓库及发布包**不包含任何第三方二进制**：
+RDP 引擎复用目标机器 Windows 自带的 `mstscax.dll`（Microsoft RDP Client ActiveX 控件），
+界面与运行时依赖目标机器已安装的 .NET 10 Desktop Runtime（MIT）；两者都由系统/运行时提供，
+不随本项目分发。协议格式依据公开的 Microsoft Open Specifications（MS-RDPBCGR、MS-CSSP 等）实现，
+项目里的 COM / Win32 互操作声明依据公开 API 文档独立编写，未复制第三方源码。
+
+组件清单、版权归属、运行时依赖与许可证全文见 `THIRD_PARTY_NOTICES.md` 和 `licenses/` 目录。
+再分发源码或发布包时，请一并保留 `LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `licenses/`。
+
+---
+
+## 八、实现要点备忘
 
 **代理与隧道**
 

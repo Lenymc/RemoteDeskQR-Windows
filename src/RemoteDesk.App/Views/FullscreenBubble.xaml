@@ -12,99 +12,29 @@
          它必须是一个独立窗口，不能画在主窗口里：主窗口里内嵌的 RDP 控件是 HwndHost
          子窗口，任何 WPF 元素都会被它盖住（空域问题）。
          形状规则：窗口贴着界面右边，Border 用负的右 Margin 多伸出「半径」那么多，
-         伸出去的部分被窗口边缘裁掉，看起来就是贴在边上的半个圆。 -->
+         伸出去的部分被窗口边缘裁掉，看起来就是贴在边上的半个圆。
+
+         功能面板复刻 Android 版：右侧一列竖状图标工具栏，点任一项在它左侧级联展开
+         二级选项列表；浅色圆角卡片、选项带 ●/○ 选中标记、点完即收起。 -->
 
     <Window.Resources>
-        <!-- 透明度滑杆：自己搭 Track，默认 Aero 模板在深色面板里会是突兀的一条浅槽 -->
-        <Style x:Key="SliderFill" TargetType="RepeatButton">
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="IsTabStop" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RepeatButton">
-                        <Border Height="4" CornerRadius="2" Background="#3B82F6"
-                                VerticalAlignment="Center" />
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="SliderEmpty" TargetType="RepeatButton">
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="IsTabStop" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RepeatButton">
-                        <Border Height="4" CornerRadius="2" Background="#3A4353"
-                                VerticalAlignment="Center" />
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="SliderKnob" TargetType="Thumb">
-            <Setter Property="Width" Value="12" />
-            <Setter Property="Height" Value="12" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Thumb">
-                        <Ellipse Fill="#F2F4F7" Width="12" Height="12" />
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="BubbleSlider" TargetType="Slider">
-            <Setter Property="Height" Value="18" />
-            <Setter Property="IsMoveToPointEnabled" Value="True" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Slider">
-                        <Grid VerticalAlignment="Center">
-                            <Track x:Name="PART_Track">
-                                <Track.DecreaseRepeatButton>
-                                    <RepeatButton Style="{StaticResource SliderFill}"
-                                                  Command="Slider.DecreaseLarge" />
-                                </Track.DecreaseRepeatButton>
-                                <Track.Thumb>
-                                    <Thumb Style="{StaticResource SliderKnob}" />
-                                </Track.Thumb>
-                                <Track.IncreaseRepeatButton>
-                                    <RepeatButton Style="{StaticResource SliderEmpty}"
-                                                  Command="Slider.IncreaseLarge" />
-                                </Track.IncreaseRepeatButton>
-                            </Track>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="Chip" TargetType="Button">
-            <Setter Property="Background" Value="#2E3646" />
-            <Setter Property="Foreground" Value="#C9D1DC" />
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Margin" Value="0,0,6,6" />
+        <!-- 一级工具栏行：图标 + 短文字，选中行淡蓝底 -->
+        <Style x:Key="MenuTool" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#FF1A2332" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="ChipBg" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="8,2">
-                            <!-- 全局隐式 TextBlock 样式会把 Foreground 钉成深色，
-                                 这里在 ContentPresenter 里再定义一次，绑回按钮自己的前景色 -->
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <ContentPresenter.Resources>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground"
-                                                Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                    </Style>
-                                </ContentPresenter.Resources>
-                            </ContentPresenter>
+                        <Border x:Name="ToolBg" Background="{TemplateBinding Background}"
+                                CornerRadius="7" Padding="8,4">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="ChipBg" Property="Background" Value="#3D4859" />
+                                <Setter TargetName="ToolBg" Property="Background" Value="#FFE9EEF8" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -112,33 +42,23 @@
             </Setter>
         </Style>
 
-        <Style x:Key="PanelAction" TargetType="Button">
-            <Setter Property="Background" Value="#3B4453" />
-            <Setter Property="Foreground" Value="#F7F9FB" />
+        <!-- 二级选项行：选中项蓝色加粗，前缀 ●；未选中 ○ -->
+        <Style x:Key="MenuItem" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#FF1A2332" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="ActionBg" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="6,6">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <ContentPresenter.Resources>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground"
-                                                Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                    </Style>
-                                </ContentPresenter.Resources>
-                            </ContentPresenter>
+                        <Border x:Name="ItemBg" Background="{TemplateBinding Background}"
+                                CornerRadius="6" Padding="6,7">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="ActionBg" Property="Background" Value="#3B82F6" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Foreground" Value="#9BA4B3" />
-                                <Setter TargetName="ActionBg" Property="Background" Value="#2B323E" />
-                                <Setter Property="Cursor" Value="Arrow" />
+                                <Setter TargetName="ItemBg" Property="Background" Value="#FFE9EEF8" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -149,7 +69,7 @@
 
     <Grid x:Name="Root">
         <!-- 气泡本体：贴边的小半圆，里面一颗静止圆点，只是「这里可以点」的把手，同时兼作延迟指示灯。
-             手势：单击最小化、双击切换、右键弹面板、按住拖动。 -->
+             手势：单击 / 双击 / 右键各执行全局设置里配置的动作，按住拖动换位置。 -->
         <Border x:Name="Bubble" Height="30" HorizontalAlignment="Left" VerticalAlignment="Center"
                 CornerRadius="15" Background="#8010171F" BorderBrush="#59FFFFFF" BorderThickness="1"
                 Margin="0,0,-15,0"
@@ -165,100 +85,43 @@
             </Grid>
         </Border>
 
-        <!-- 设置面板：Popup 是独立顶层窗口，同样压得住 RDP 控件。
+        <!-- 功能面板：Popup 是独立顶层窗口，同样压得住 RDP 控件。
              StaysOpen 必须为 True：False 会让 Popup 打开时捕获鼠标，悬停弹出后再点气泡，
              第一下只会被 Popup 拿去关自己，单击/双击手势全被吞掉。关闭交给悬停离开计时器。 -->
         <Popup x:Name="PanelHost" StaysOpen="True" AllowsTransparency="True" Placement="Left"
                PlacementTarget="{Binding ElementName=Bubble}" HorizontalOffset="-6" VerticalOffset="0">
-            <Border x:Name="PanelRoot" Width="238" Background="#FC1C212B" BorderBrush="#33FFFFFF" BorderThickness="1"
-                    CornerRadius="10" Padding="12,11"
-                    MouseEnter="OnPanelMouseEnter" MouseLeave="OnPanelMouseLeave">
-                <StackPanel>
-                    <Grid>
-                        <!-- 多主机时面板要能看出自己属于哪台：标题就是主机名 -->
-                        <TextBlock x:Name="PanelTitle" Text="远端画面" FontSize="12" FontWeight="SemiBold"
-                                   Foreground="#E8EAED" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" MaxWidth="130" />
-                        <TextBlock x:Name="PanelLatency" Text="" FontSize="11"
-                                   Foreground="#96A0B0" HorizontalAlignment="Right"
-                                   VerticalAlignment="Center" />
-                    </Grid>
+            <Grid x:Name="MenuRoot" MouseEnter="OnPanelMouseEnter" MouseLeave="OnPanelMouseLeave">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-                    <Border Height="1" Background="#333B4A" Margin="0,9,0,0" />
+                <!-- 二级：在一级栏左侧级联展开，标题随一级切换 -->
+                <Border x:Name="SubmenuRoot" Grid.Column="0" Width="196" Margin="0,0,8,0"
+                        Background="#FFF8F9FC" BorderBrush="#22000000" BorderThickness="1"
+                        CornerRadius="12" Padding="10"
+                        Visibility="Collapsed">
+                    <StackPanel>
+                        <Grid>
+                            <TextBlock x:Name="SubmenuTitle" Text="" FontSize="12.5"
+                                       FontWeight="SemiBold" Foreground="#FF1A2332"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="PanelLatency" Text="" FontSize="10.5"
+                                       Foreground="#FF6B7280" HorizontalAlignment="Right"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                        <Border Height="1" Background="#FFE3E8F0" Margin="0,8,0,4" />
+                        <StackPanel x:Name="SubmenuItems" />
+                    </StackPanel>
+                </Border>
 
-                    <TextBlock Text="分辨率" FontSize="11" Foreground="#96A0B0" Margin="0,9,0,5" />
-                    <WrapPanel>
-                        <Button x:Name="ChipAuto" Content="自适应" Style="{StaticResource Chip}"
-                                Click="OnResolutionClick" Tag="0x0" />
-                        <Button x:Name="Chip720" Content="1280×720" Style="{StaticResource Chip}"
-                                Click="OnResolutionClick" Tag="1280x720" />
-                        <Button x:Name="Chip900" Content="1600×900" Style="{StaticResource Chip}"
-                                Click="OnResolutionClick" Tag="1600x900" />
-                        <Button x:Name="Chip1080" Content="1920×1080" Style="{StaticResource Chip}"
-                                Click="OnResolutionClick" Tag="1920x1080" />
-                    </WrapPanel>
-
-                    <TextBlock Text="颜色深度" FontSize="11" Foreground="#96A0B0" Margin="0,3,0,5" />
-                    <WrapPanel>
-                        <Button x:Name="ChipDepth16" Content="16 位" Style="{StaticResource Chip}"
-                                Click="OnDepthClick" Tag="16" />
-                        <Button x:Name="ChipDepth24" Content="24 位" Style="{StaticResource Chip}"
-                                Click="OnDepthClick" Tag="24" />
-                        <Button x:Name="ChipDepth32" Content="32 位" Style="{StaticResource Chip}"
-                                Click="OnDepthClick" Tag="32" />
-                    </WrapPanel>
-
-                    <TextBlock Text="气泡透明度" FontSize="11" Foreground="#96A0B0" Margin="0,3,0,2" />
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <!-- 滑杆值就是「透明度」：0% 全不透明，90% 几乎只剩轮廓 -->
-                        <Slider x:Name="OpacitySlider" Grid.Column="0" Style="{StaticResource BubbleSlider}"
-                                Minimum="0" Maximum="90" Value="50" SmallChange="5" LargeChange="10"
-                                ValueChanged="OnOpacityChanged" />
-                        <TextBlock x:Name="OpacityValue" Grid.Column="1" Text="50%"
-                                   FontSize="11" Foreground="#C9D1DC" VerticalAlignment="Center"
-                                   Margin="8,0,0,0" Width="32" TextAlignment="Right" />
-                    </Grid>
-
-                    <Border Height="1" Background="#333B4A" Margin="0,9,0,9" />
-
-                    <!-- 三个固定按钮：全屏 / 恢复 / 最小化，等宽。
-                         中间各留 6px 间距列，两侧都用 *，没有 Margin 吃宽度，三个外框才是真正一样大；
-                         常态下「恢复」置灰、已全屏时「全屏」置灰，按钮位置不跟着模式换 -->
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="6" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="6" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Button x:Name="FullscreenAction" Grid.Column="0" Style="{StaticResource PanelAction}"
-                                Click="OnFullscreenClick">
-                            <!-- 前景色直接绑按钮：全局隐式 TextBlock 样式会把文字刷成深色，深底上等于隐形 -->
-                            <TextBlock Text="全屏" FontSize="12" TextAlignment="Center"
-                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        </Button>
-
-                        <Button x:Name="RestoreAction" Grid.Column="2" Style="{StaticResource PanelAction}"
-                                Click="OnRestoreClick">
-                            <TextBlock Text="恢复" FontSize="12" TextAlignment="Center"
-                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        </Button>
-
-                        <Button x:Name="MinimizeAction" Grid.Column="4" Style="{StaticResource PanelAction}"
-                                Click="OnMinimizeClick">
-                            <TextBlock Text="最小化" FontSize="12" TextAlignment="Center"
-                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        </Button>
-                    </Grid>
-                </StackPanel>
-            </Border>
+                <!-- 一级：竖状单列，每行一个线性图标 + 短文字 -->
+                <Border x:Name="ToolbarRoot" Grid.Column="1" Width="116"
+                        Background="#FFF8F9FC" BorderBrush="#22000000" BorderThickness="1"
+                        CornerRadius="12" Padding="6">
+                    <StackPanel x:Name="ToolbarItems" />
+                </Border>
+            </Grid>
         </Popup>
     </Grid>
 </Window>

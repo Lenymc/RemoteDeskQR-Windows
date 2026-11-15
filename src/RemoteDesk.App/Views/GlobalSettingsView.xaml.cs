@@ -38,16 +38,18 @@ internal partial class GlobalSettingsView : UserControl
 
     private const int RecentColorLimit = 6;
 
-    /// <summary>三种手势都能选的动作，顺序即下拉顺序。</summary>
+    /// <summary>三种手势都能选的动作，文案对齐 Android 版 ACTIONS。
+    /// 额外的「最小化窗口」是 Windows 版原有能力，保留以免旧 ui.json 里的配置选不中。</summary>
     private static readonly GestureOption[] GestureOptions =
     {
-        new(BubbleAction.None, "无"),
+        new(BubbleAction.None, "无动作"),
+        new(BubbleAction.ToggleMinimize, "最小化 / 恢复"),
         new(BubbleAction.Minimize, "最小化窗口"),
-        new(BubbleAction.Restore, "恢复正常 / 退出全屏"),
-        new(BubbleAction.ToggleMinimize, "最小化 / 恢复切换"),
-        new(BubbleAction.Switch, "切到这台主机"),
-        new(BubbleAction.Menu, "打开功能菜单"),
-        new(BubbleAction.Fullscreen, "进入全屏"),
+        new(BubbleAction.Switch, "切换主机"),
+        new(BubbleAction.Menu, "打开面板"),
+        new(BubbleAction.Fullscreen, "全屏"),
+        new(BubbleAction.Restore, "恢复常态"),
+        new(BubbleAction.Keyboard, "打开/关闭虚拟键盘"),
     };
 
     private readonly UiState _state;
@@ -56,6 +58,7 @@ internal partial class GlobalSettingsView : UserControl
     private Button? _capturing;
     private bool _loadingSizes;
     private bool _loadingGestures;
+    private bool _loadingOpacity;
 
     /// <summary>开始录制快捷键：主窗口要先撤掉已注册热键，否则系统把组合键吞掉录不到。</summary>
     public event EventHandler? CaptureStarted;
@@ -71,6 +74,12 @@ internal partial class GlobalSettingsView : UserControl
 
     /// <summary>气泡手势 / 悬停时长改动，主窗口负责落盘并灌给所有气泡。</summary>
     public event EventHandler? BubbleGesturesChanged;
+
+    /// <summary>透明度滑杆改动（传出透明程度 0 ~ 0.9），与气泡菜单共用一份配置。</summary>
+    public event EventHandler<double>? BubbleOpacityChosen;
+
+    /// <summary>点了「保存」：落盘并关闭设置标签回主页（对齐 Android 版）。</summary>
+    public event EventHandler? SaveRequested;
 
     public GlobalSettingsView(ViewModels.MainViewModel vm, UiState state)
     {
@@ -100,6 +109,38 @@ internal partial class GlobalSettingsView : UserControl
         _loadingSizes = false;
 
         LoadGestureSettings();
+        SyncOpacity(state.BubbleOpacity);
+    }
+
+    // ================= 气泡透明度 =================
+
+    /// <summary>回写滑杆（构造时、以及气泡菜单里改过之后），不触发事件避免来回打架。</summary>
+    public void SyncOpacity(double transparency)
+    {
+        _loadingOpacity = true;
+        try
+        {
+            var value = UiState.ClampTransparency(transparency) * 100;
+            OpacitySlider.Value = Math.Round(value);
+            OpacityValue.Text = $"{Math.Round(value):0}%";
+        }
+        finally
+        {
+            _loadingOpacity = false;
+        }
+    }
+
+    private void OnOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loadingOpacity)
+        {
+            return;
+        }
+
+        var value = UiState.ClampTransparency(e.NewValue / 100.0);
+        OpacityValue.Text = $"{Math.Round(value * 100):0}%";
+        _state.BubbleOpacity = value;
+        BubbleOpacityChosen?.Invoke(this, value);
     }
 
     // ================= 气泡手势 / 悬停时长 =================
@@ -473,6 +514,8 @@ internal partial class GlobalSettingsView : UserControl
         RefreshHotkeyButtons();
         RaiseHotkeys();
     }
+
+    private void OnSaveClick(object sender, RoutedEventArgs e) => SaveRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnResetDefaultsClick(object sender, RoutedEventArgs e)
     {

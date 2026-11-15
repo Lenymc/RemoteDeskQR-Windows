@@ -224,7 +224,7 @@ internal static class Program
             var second = LoopbackAddressPool.Allocate(new[] { "127.0.0.2" });
             Assert(second == "127.0.0.3", $"第二个分配应为 127.0.0.3，实际 {second}");
 
-            Assert(!LoopbackAddressPool.IsValid("10.0.0.1"), "非回环地址不该通过校验");
+            Assert(!LoopbackAddressPool.IsValid("192.0.2.1"), "非回环地址不该通过校验");
             Assert(!LoopbackAddressPool.IsValid(string.Empty), "空值不该通过校验");
             Assert(!LoopbackAddressPool.IsValid("127.0.0.300"), "越界地址不该通过校验");
             Assert(LoopbackAddressPool.IsValid("127.0.0.9"), "127.0.0.9 应通过校验");

@@ -7,7 +7,7 @@ namespace RemoteDesk.App.Interop;
 /// <summary>
 /// 自动填写 RDP 控件弹出的「Windows 安全中心 / 输入你的凭据」对话框。
 ///
-/// 背景：部分服务器（实测 OMC-215，自签证书 + 协商 HYBRID_EX）在 NLA 阶段会让
+/// 背景：部分服务器（自签证书 + 协商 HYBRID_EX）在 NLA 阶段会让
 /// mstscax 弹凭据框。控件给出的用户名是对的、密码框为空——即使已经通过
 /// IMsTscNonScriptable::put_ClearTextPassword 交过密码，控件也不会用它填框，
 /// 凭据管理器里的条目它同样不读。既然控件不认，就直接替用户把这个框填掉。

@@ -30,4 +30,15 @@ public enum BubbleAction
 
     /// <summary>把当前会话进入全屏。</summary>
     Fullscreen,
+
+    /// <summary>打开 / 关闭系统屏幕键盘（对齐 Android 气泡的「打开/关闭虚拟键盘」）。</summary>
+    Keyboard,
+}
+
+/// <summary>气泡「会话」二级菜单里的三种操作，由主窗口执行。</summary>
+public enum BubbleSessionAction
+{
+    Reconnect,
+    Disconnect,
+    CopyEndpoint,
 }

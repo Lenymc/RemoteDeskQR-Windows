@@ -62,7 +62,7 @@ public sealed class ProxyConnection : IAsyncDisposable
 /// </summary>
 public interface IProxyConnector
 {
-    /// <summary>用于日志展示的描述，例如 "SOCKS5 10.0.0.1:1080"。</summary>
+    /// <summary>用于日志展示的描述，例如 "SOCKS5 192.0.2.1:1080"。</summary>
     string DisplayName { get; }
 
     Task<ProxyConnection> ConnectAsync(string targetHost, int targetPort, CancellationToken cancellationToken);

@@ -85,6 +85,25 @@
                        Margin="0,6,0,0"
                        Text="气泡贴边那圈描边的颜色：高透明度时靠它把轮廓衬出来，改完全部气泡一起生效。" />
 
+            <!-- 透明度：与气泡菜单「气泡 → 透明度」共用 ui.json 里同一份值 -->
+            <TextBlock Text="气泡透明度（0~90%）" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
+            <Grid Width="440" HorizontalAlignment="Left">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Slider Grid.Column="0" x:Name="OpacitySlider" Minimum="0" Maximum="90"
+                        SmallChange="5" LargeChange="10" TickFrequency="5"
+                        IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                        ValueChanged="OnOpacityChanged" />
+                <TextBlock Grid.Column="1" x:Name="OpacityValue" Text="50%"
+                           Width="40" TextAlignment="Right" VerticalAlignment="Center"
+                           Margin="8,0,0,0" FontSize="12" />
+            </Grid>
+            <TextBlock Style="{StaticResource Hint}" MaxWidth="560" HorizontalAlignment="Left"
+                       Margin="0,6,0,0" TextWrapping="Wrap"
+                       Text="0% 为完全不透明，数值越大越透明；上限 90%，始终保留 10% 底色便于定位气泡。气泡菜单「气泡 → 透明度」与此处共用一份配置。" />
+
             <!-- ===== 气泡手势 ===== -->
             <TextBlock Text="气泡手势" FontSize="14" FontWeight="SemiBold" Margin="0,18,0,0" />
             <Grid Width="440" HorizontalAlignment="Left" Margin="0,8,0,0">
@@ -123,6 +142,10 @@
                                VerticalAlignment="Center" Margin="8,0,0,0" />
                 </StackPanel>
             </Grid>
+
+            <TextBlock Style="{StaticResource Hint}" MaxWidth="560" HorizontalAlignment="Left"
+                       Margin="0,6,0,0" TextWrapping="Wrap"
+                       Text="单击 / 双击 / 右键动作均按上面的配置执行；选择「打开/关闭虚拟键盘」可直接切换系统屏幕键盘。" />
 
             <Separator Margin="0,20,0,16" />
 
@@ -170,10 +193,13 @@
                         Padding="10,5" Click="OnClearEscapeClick" ToolTip="取消这条热键" />
             </Grid>
 
-            <Grid Margin="0,12,0,0">
-                <Button Content="恢复默认" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
+            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                <Button Content="保存" Style="{StaticResource PrimaryButton}"
+                        Padding="16,5" Margin="0,0,8,0" Click="OnSaveClick"
+                        ToolTip="落盘并关闭全局设置标签，回到主页" />
+                <Button Content="恢复默认" Style="{StaticResource SecondaryButton}"
                         Padding="12,5" Click="OnResetDefaultsClick" />
-            </Grid>
+            </StackPanel>
 
             <TextBlock x:Name="HintText" Style="{StaticResource Hint}" MaxWidth="560"
                        HorizontalAlignment="Left" TextWrapping="Wrap" Margin="0,12,0,0"

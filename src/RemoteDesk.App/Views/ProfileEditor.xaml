@@ -129,7 +129,7 @@
                                          PasswordChanged="OnTargetPasswordChanged" />
                         </Grid>
                         <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                   Text="域账户直接写「域短名\用户名」（如 CORP\qiaodun）；工作组机器只填用户名。" />
+                                   Text="域账户直接写「域短名\用户名」（如 CORP\username）；工作组机器只填用户名。" />
                         <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
                                    Margin="0,2,0,0"
                                    Text="密码以 Windows DPAPI 加密随配置保存，内嵌模式下直接交给 RDP 引擎 —— 不写 .rdp 文件、不进命令行，也不产生系统凭据条目。" />

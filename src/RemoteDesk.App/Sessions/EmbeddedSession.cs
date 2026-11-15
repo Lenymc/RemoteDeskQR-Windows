@@ -220,7 +220,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         }
         else
         {
-            // 有些服务器（自签证书 + 协商 HYBRID_EX，实测 OMC-215）会让控件在 NLA 阶段
+            // 有些服务器（自签证书 + 协商 HYBRID_EX）会让控件在 NLA 阶段
             // 弹出「Windows 安全中心 / 输入你的凭据」：用户名照填、密码框留空。
             // 控件不认 put_ClearTextPassword 交过去的密码，凭据管理器里的条目它也不读。
             // 所以这里挂一个进程内填充器，检测到该对话框就把密码写进去并点确定。

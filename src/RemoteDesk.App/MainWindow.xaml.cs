@@ -896,15 +896,21 @@ public partial class MainWindow : Window
         bubble.MinimizeRequested += (_, _) => MinimizeMainWindow();
         bubble.ResolutionChosen += async (_, size) => await ApplyResolutionAsync(size);
         bubble.ColorDepthChosen += async (_, depth) => await ApplyColorDepthAsync(depth);
+        bubble.ScaleChosen += async (_, percent) => await ApplyScaleAsync(percent);
+        bubble.SessionActionChosen += (_, action) => HandleBubbleSessionAction(profile, action);
+        bubble.KeyboardToggleRequested += (_, visible) => ToggleScreenKeyboard(visible);
         bubble.OpacityChosen += (_, value) =>
         {
             _uiState.BubbleOpacity = value;
 
-            // 一条滑杆调所有气泡，免得一串里深浅不一
+            // 一条配置调所有气泡，免得一串里深浅不一
             foreach (var other in _bubbles.Values)
             {
                 other.SetOpacity(value);
             }
+
+            // 全局设置页的滑杆与气泡菜单共用同一份值，双向同步
+            _settingsView?.SyncOpacity(value);
 
             if (!SuppressConfigSave)
             {
@@ -969,7 +975,120 @@ public partial class MainWindow : Window
 
                 EnterFullscreen();
                 break;
+            case BubbleAction.Keyboard:
+                ToggleScreenKeyboard(!_screenKeyboardVisible);
+                break;
         }
+    }
+
+    private bool _screenKeyboardVisible;
+
+    /// <summary>
+    /// Android 版气泡里的「打开/关闭虚拟键盘」在 Windows 上映射到系统屏幕键盘 osk.exe。
+    /// 只记录状态、不跟踪进程：osk 由用户手动关闭时不会把状态卡死，再点一次仍是切换。
+    /// </summary>
+    private void ToggleScreenKeyboard(bool visible)
+    {
+        _screenKeyboardVisible = visible;
+
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetKeyboardVisible(visible);
+        }
+
+        if (!visible)
+        {
+            foreach (var p in Process.GetProcessesByName("osk"))
+            {
+                try { p.CloseMainWindow(); }
+                catch (Exception) { /* osk 不归我们管，关不掉就算了 */ }
+            }
+
+            FlashStatus("系统屏幕键盘已关闭", true, null);
+            return;
+        }
+
+        try
+        {
+            // UseShellExecute=true 才会走 Shell 关联，32 位进程里也不会被 WOW64 重定向挡住
+            Process.Start(new ProcessStartInfo("osk.exe") { UseShellExecute = true });
+            FlashStatus("已打开系统屏幕键盘", true, null);
+        }
+        catch (Exception ex)
+        {
+            _screenKeyboardVisible = false;
+            foreach (var bubble in _bubbles.Values)
+            {
+                bubble.SetKeyboardVisible(false);
+            }
+
+            FlashStatus($"无法打开系统屏幕键盘：{ex.Message}", false, null);
+        }
+    }
+
+    /// <summary>气泡「会话」二级菜单：重新连接 / 断开 / 复制隧道地址。</summary>
+    private void HandleBubbleSessionAction(ConnectionProfile profile, BubbleSessionAction action)
+    {
+        switch (action)
+        {
+            case BubbleSessionAction.Reconnect:
+                _ = ReconnectAsync(profile);
+                break;
+            case BubbleSessionAction.Disconnect:
+                _ = CloseSessionAsync(profile);
+                break;
+            case BubbleSessionAction.CopyEndpoint:
+                var endpoint = _sessionViews.TryGetValue(profile, out var view)
+                    ? view.Session?.LocalEndpoint ?? view.EndpointText
+                    : profile.TargetEndpoint;
+                try
+                {
+                    Clipboard.SetText(endpoint);
+                    FlashStatus($"已复制隧道地址：{endpoint}", true, null);
+                }
+                catch (Exception ex)
+                {
+                    FlashStatus($"复制失败：{ex.Message}", false, null);
+                }
+
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 远程缩放（对齐 Android 版）：按倍率缩小请求的桌面尺寸，控件把它等比铺满本机窗口，
+    /// 视觉上就是放大。基准始终取控件当前 ClientSize（不受远端桌面尺寸影响），所以反复切换不会累积。
+    /// </summary>
+    private async Task ApplyScaleAsync(int percent)
+    {
+        if (_activeKey is not ConnectionProfile profile || ActiveBubble is not { } bubble)
+        {
+            return;
+        }
+
+        var factor = Math.Clamp(percent, 100, 175) / 100.0;
+        var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
+        var size = session?.Host.ClientSize ?? System.Drawing.Size.Empty;
+
+        if (size.Width < 200 || size.Height < 200)
+        {
+            bubble.Note("当前会话还没有可用画面，缩放将在下次连接生效");
+            return;
+        }
+
+        var width = (int)(size.Width / factor);
+        var height = (int)(size.Height / factor);
+
+        profile.Options.DynamicResolution = false;
+        profile.Options.DesktopWidth = width;
+        profile.Options.DesktopHeight = height;
+
+        var applied = session?.ForceDisplaySize(width, height) ?? false;
+        bubble.Note(applied ? $"远程缩放 {percent}%（{width}×{height}）" : $"远程缩放 {percent}% 已记录，下次连接生效");
+        bubble.SetScalePercent(percent);
+        _vm.Save();
+        SyncBubbleOptions();
+        await Task.CompletedTask;
     }
 
     /// <summary>会话已经关掉的气泡：收起来并从字典里摘掉。</summary>
@@ -1782,11 +1901,13 @@ public partial class MainWindow : Window
 
     internal void InvokeBubbleMinimizeForTest() => MinimizeMainWindow();
 
+    /// <summary>自检用：参数是「透明程度」百分比（0 不透明 / 90 最透明），与面板档位同义。</summary>
     internal void SetBubbleOpacityForTest(int percent)
     {
+        var transparency = UiState.ClampTransparency(percent / 100.0);
         foreach (var bubble in _bubbles.Values)
         {
-            bubble.SetOpacity(percent / 100.0);
+            bubble.SetOpacity(transparency);
         }
     }
 
@@ -2033,6 +2154,30 @@ public partial class MainWindow : Window
 
             ApplyGestureSettingsToAll();
             FlashStatus("气泡手势与悬停时长已更新（所有会话生效）", true, null);
+        };
+
+        _settingsView.BubbleOpacityChosen += (_, value) =>
+        {
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            foreach (var bubble in _bubbles.Values)
+            {
+                bubble.SetOpacity(value);
+            }
+        };
+
+        _settingsView.SaveRequested += (_, _) =>
+        {
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            CloseSettingsTab();
+            FlashStatus("全局设置已保存", true, null);
         };
 
         ContentHost.Children.Add(_settingsView);
@@ -3036,7 +3181,7 @@ public partial class MainWindow : Window
     {
         var line = text.Split('\n')[0].Trim();
 
-        // 「卡在「代理 → 目标 192.168.1.5:3389」：」这类句尾冒号去掉，读起来更像状态而不是报错
+        // 「卡在「代理 → 目标 192.0.2.10:3389」：」这类句尾冒号去掉，读起来更像状态而不是报错
         return line.TrimEnd('：', ':').Trim();
     }
 
