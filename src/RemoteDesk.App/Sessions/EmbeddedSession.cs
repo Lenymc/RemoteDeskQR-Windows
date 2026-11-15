@@ -268,23 +268,9 @@ public sealed class EmbeddedSession : IAsyncDisposable
     {
         var o = Profile.Options;
 
-        // 远程缩放属于建链期协商项：按倍率缩小「请求的远端桌面尺寸」，控件再用
-        // SmartSizing 铺满本机窗口，视觉上就是放大。基准始终取控件当前 ClientSize，
-        // 所以反复重连、切换窗口尺寸都不会累积（对齐 Android 版 desktopScale 的语义）。
-        if (o.ScalePercent > 100)
-        {
-            var scaled = Host.ClientSize;
-            if (scaled.Width >= MinDimension && scaled.Height >= MinDimension)
-            {
-                var factor = o.ScalePercent / 100.0;
-                return (ClampDimension((int)(scaled.Width / factor)),
-                        ClampDimension((int)(scaled.Height / factor)));
-            }
-
-            // 控件还没布局好时，退回选中档位时写进配置里的兜底尺寸。
-            return (ClampDimension(o.DesktopWidth), ClampDimension(o.DesktopHeight));
-        }
-
+        // 远程缩放不再靠「缩小请求的桌面尺寸」实现（控件只会把缩小后的画面
+        // 原尺寸摆在中间，反而更小），改由 Configure 里的 desktopScaleFactor
+        // 交给服务端按 DPI 放大；这里始终跟随控件实际像素尺寸。
         if (!o.DynamicResolution)
         {
             return (ClampDimension(o.DesktopWidth), ClampDimension(o.DesktopHeight));
@@ -367,14 +353,11 @@ public sealed class EmbeddedSession : IAsyncDisposable
     /// <summary>
     /// 连接刚建立时补一次分辨率同步：Connect 之前设在控件上的 DesktopWidth/Height
     /// 有时不会真正下发到远端，这里在 Connected 之后强推一次，保证远端画布与控件一致。
-    /// 远程缩放档位下 DynamicResolution 是关的，但缩小的请求尺寸同样要靠这一下推下去，
-    /// 所以缩放场景也放行（固定分辨率的既有行为不变）。
     /// </summary>
     private void ReapplyDisplaySize()
     {
-        var scaled = Profile.Options.ScalePercent > 100;
         if (State != RemoteSessionState.Connected
-            || (!Profile.Options.DynamicResolution && !scaled)
+            || !Profile.Options.DynamicResolution
             || Host.Ocx is not { } ocx
             || _displayWidth < MinDimension
             || _displayHeight < MinDimension)
@@ -502,7 +485,25 @@ public sealed class EmbeddedSession : IAsyncDisposable
         ComDyn.TrySet(ocx, "DesktopWidth", displayWidth);
         ComDyn.TrySet(ocx, "DesktopHeight", displayHeight);
 
+        // 远程缩放（真·缩放）：把档位写进 TS_UD_CS_CORE 的 desktopScaleFactor，
+        // 由服务端按该 DPI 渲染会话（等价 mstsc「更改文本、应用等项目的大小」）。
+        // 这是建链期参数，必须在 Connect() 之前写；写不进去说明本机控件不支持。
+        if (o.ScalePercent > 100)
+        {
+            var scalePath = TrySetScaleFactor(ocx, o.ScalePercent);
+            RemoteScaleSupported = scalePath is not null;
+            _log(scalePath is null ? TunnelLogLevel.Warning : TunnelLogLevel.Info,
+                scalePath is null
+                    ? $"本机远程桌面控件不支持远端显示缩放（desktopScaleFactor 写入失败），"
+                      + $"缩放 {o.ScalePercent}% 无法生效；如果只是想看清远端内容，"
+                      + "请在远端系统里调「设置 → 系统 → 显示 → 缩放」。"
+                    : $"已请求远端显示缩放 {o.ScalePercent}%（{scalePath}，建链期参数）");
+        }
+
         ComDyn.TrySet(ocx, "FullScreen", false); // 内嵌在标签页里，全屏交给窗口最大化
+        // SmartSizing 在 v1 / v2 两套接口里各有一份同名字段，个别控件版本只认其中一个，
+        // 两个都写一遍（写不进去的那个不影响另一个）。
+        ComDyn.TrySetPath(ocx, "AdvancedSettings.SmartSizing", true);
         Set("自适应缩放", "AdvancedSettings2.SmartSizing", true);
 
         // 安全
@@ -833,6 +834,98 @@ public sealed class EmbeddedSession : IAsyncDisposable
                    + $" axHandle={Host.IsHandleCreated},"
                    + $" axSize={Host.ClientSize.Width}x{Host.ClientSize.Height}";
         }
+    }
+
+    /// <summary>
+    /// 诊断用：把「请求的远端分辨率」与「控件/服务端实际接受的分辨率」并排吐出来。
+    /// 缩放不生效时要分清是「请求没变」还是「服务端没接受」，两者的修法完全不同。
+    /// </summary>
+    public string ScaleProbe()
+    {
+        var o = Profile.Options;
+        var sb = new StringBuilder();
+        sb.Append($"state={State} client={Host.ClientSize.Width}x{Host.ClientSize.Height}")
+          .Append($" requested={_displayWidth}x{_displayHeight}")
+          .Append($" opt.scale={o.ScalePercent} opt.dyn={o.DynamicResolution}")
+          .Append($" opt.size={o.DesktopWidth}x{o.DesktopHeight}");
+
+        if (Host.Ocx is not { } ocx)
+        {
+            return sb.Append(" ocx=null").ToString();
+        }
+
+        sb.Append($" ax.desktop={ComDyn.TryGet(ocx, "DesktopWidth")}x{ComDyn.TryGet(ocx, "DesktopHeight")}");
+        sb.Append($" ax.smart={ComDyn.TryGetPath(ocx, "AdvancedSettings2.SmartSizing")}");
+        sb.Append($" ax.connected={ComDyn.TryGet(ocx, "Connected")}");
+
+        // 真·缩放（mstsc「更改文本、应用等项目的大小」）挂在哪个 AdvancedSettings 层
+        // 各版本控件不一致，这里把所有候选路径探一遍，只报告真的能读到值的。
+        var hits = new List<string>();
+        foreach (var path in ScalePropertyPaths)
+        {
+            var value = ComDyn.TryGetPath(ocx, path);
+            if (value is not null)
+            {
+                hits.Add($"{path}={value}");
+            }
+        }
+
+        sb.Append(" ax.scaleProps=[").Append(string.Join(", ", hits)).Append(']');
+
+        // 到底哪几层 AdvancedSettings 存在：区分「属性不存在」和「父接口都不存在」
+        var layers = new List<string>();
+        for (var i = 1; i <= 9; i++)
+        {
+            var name = i == 1 ? "AdvancedSettings" : $"AdvancedSettings{i}";
+            if (ComDyn.TryGet(ocx, name) is not null)
+            {
+                layers.Add(name);
+            }
+        }
+
+        sb.Append(" ax.layers=[").Append(string.Join(",", layers)).Append(']');
+        return sb.ToString();
+    }
+
+    /// <summary>真·缩放的候选属性路径（按已知控件版本从新到旧）。</summary>
+    private static readonly string[] ScalePropertyPaths =
+    {
+        "AdvancedSettings9.DesktopScaleFactor",
+        "AdvancedSettings8.DesktopScaleFactor",
+        "AdvancedSettings7.DesktopScaleFactor",
+        "AdvancedSettings6.DesktopScaleFactor",
+        "AdvancedSettings5.DesktopScaleFactor",
+        "AdvancedSettings4.DesktopScaleFactor",
+        "AdvancedSettings3.DesktopScaleFactor",
+        "AdvancedSettings2.DesktopScaleFactor",
+        "AdvancedSettings.DesktopScaleFactor",
+        "AdvancedSettings9.DeviceScaleFactor",
+        "AdvancedSettings8.DeviceScaleFactor",
+        "AdvancedSettings7.DeviceScaleFactor",
+        "DesktopScaleFactor",
+    };
+
+    /// <summary>
+    /// 上次建链时 remote desktopScaleFactor 是否写入成功。
+    /// null = 还没试过；false = 本机控件不支持远端显示缩放（缩放档位不会有效果）。
+    /// </summary>
+    public bool? RemoteScaleSupported { get; private set; }
+
+    /// <summary>
+    /// 把远端显示缩放（desktopScaleFactor）写进控件，返回写入成功的属性路径；
+    /// 一层都写不进去说明本机控件不支持这个建链期参数，返回 null。
+    /// </summary>
+    private static string? TrySetScaleFactor(object ocx, int percent)
+    {
+        foreach (var path in ScalePropertyPaths)
+        {
+            if (ComDyn.TrySetPath(ocx, path, percent))
+            {
+                return path;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>收掉凭据框填充器（幂等）。</summary>

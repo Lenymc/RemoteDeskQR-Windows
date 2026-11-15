@@ -123,6 +123,7 @@ public partial class FullscreenBubble : Window
     private static readonly SolidColorBrush MenuAccent = new(Color.FromRgb(0x25, 0x63, 0xEB));
     private static readonly SolidColorBrush MenuDark = new(Color.FromRgb(0x1A, 0x23, 0x32));
     private static readonly SolidColorBrush MenuSelectedBg = new(Color.FromRgb(0xE3, 0xEB, 0xFB));
+    private static readonly SolidColorBrush MenuNote = new(Color.FromRgb(0x6B, 0x72, 0x80));
 
     // 当前选项状态（由主窗口 SyncOptions / SetMode / SetOpacity 灌进来，绘制二级列表时读它们）
     private bool _autoResolution = true;
@@ -130,6 +131,7 @@ public partial class FullscreenBubble : Window
     private int _desktopHeight;
     private int _colorDepth = 32;
     private int _scalePercent = 100;
+    private bool? _remoteScaleSupported;
     private bool _fullscreenEnabled = true;
     private bool _restoreEnabled;
     private bool _keyboardVisible;
@@ -799,7 +801,7 @@ public partial class FullscreenBubble : Window
 
     /// <summary>把配置里当前的值记下来（自适应 / 固定分辨率、色深），二级列表展开时才画选中标记。</summary>
     public void SyncOptions(bool autoResolution, int width, int height, int depth,
-        int scalePercent = 100)
+        int scalePercent = 100, bool? remoteScaleSupported = null)
     {
         _autoResolution = autoResolution;
         _desktopWidth = width;
@@ -807,6 +809,8 @@ public partial class FullscreenBubble : Window
         _colorDepth = depth;
         // 缩放档位随连接配置回灌，新会话 / 重启后菜单里的选中标记才不会退回 100%。
         _scalePercent = scalePercent is 100 or 125 or 150 or 175 ? scalePercent : 100;
+        // 本机控件不支持远端显示缩放时，二级列表里直接说明，免得反复点一个没反应的档位。
+        _remoteScaleSupported = remoteScaleSupported;
 
         if (_activeTool >= 0 && Tools[_activeTool].Kind is ToolKind.Display or ToolKind.View)
         {
@@ -1008,6 +1012,22 @@ public partial class FullscreenBubble : Window
         SubmenuItems.Children.Add(button);
     }
 
+    /// <summary>二级列表里的说明行：不可点、浅灰，用来说明当前控件的能力边界。</summary>
+    private void AddNote(string text)
+    {
+        var note = new TextBlock
+        {
+            Text = text,
+            Foreground = MenuNote,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 208,
+            Margin = new Thickness(18, 6, 8, 6),
+        };
+
+        SubmenuItems.Children.Add(note);
+    }
+
     /// <summary>点选项应用并收起整套菜单，与 Android 版一致。</summary>
     private void RunAndClose(Action action)
     {
@@ -1044,6 +1064,13 @@ public partial class FullscreenBubble : Window
 
     private void FillView()
     {
+        // 本机控件写不进 desktopScaleFactor 时，这几个档位点了不会有任何变化，
+        // 先说明清楚再列档位，避免用户反复试。
+        if (_remoteScaleSupported == false)
+        {
+            AddNote("本机远程桌面控件不支持远端缩放。要让远端内容变大，请在远端系统里调「显示 → 缩放」。");
+        }
+
         foreach (var percent in ScaleSteps)
         {
             var value = percent;

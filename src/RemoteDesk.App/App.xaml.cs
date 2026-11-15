@@ -302,6 +302,43 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证「断开连接后是否退出全屏并回主页」：
+        //   RemoteDeskQR.exe --ui-disconnect <报告路径> [配置名]
+        var discIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-disconnect", StringComparison.OrdinalIgnoreCase));
+        if (discIdx >= 0 && discIdx + 1 < e.Args.Length)
+        {
+            _isSmokeTest = true;
+            var discReport = e.Args[discIdx + 1];
+            var discProfile = discIdx + 2 < e.Args.Length ? e.Args[discIdx + 2] : null;
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiDisconnectAsync(discReport, discProfile);
+            }));
+
+            return;
+        }
+
+        // 隐藏诊断开关，用于验证「远程缩放真的改变了远端画布」：
+        //   RemoteDeskQR.exe --ui-scale <档位> <报告路径> [配置名]
+        var scaleIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-scale", StringComparison.OrdinalIgnoreCase));
+        if (scaleIdx >= 0 && scaleIdx + 2 < e.Args.Length)
+        {
+            _isSmokeTest = true;
+            var scalePercent = int.Parse(e.Args[scaleIdx + 1]);
+            var scaleReport = e.Args[scaleIdx + 2];
+            var scaleProfile = scaleIdx + 3 < e.Args.Length ? e.Args[scaleIdx + 3] : null;
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiScaleAsync(scalePercent, scaleReport, scaleProfile);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证「内嵌桌面真的画在标签页里」：
         //   RemoteDeskQR.exe --ui-connect <host> <port> <user> <报告路径> [密码]
         // 附带 --ui-cycle 时还会再走一遍「断开 → 重连」，验证控件释放顺序。
@@ -537,6 +574,168 @@ public partial class App : Application
             TryWrite(reportPath, report.ToString());
             window.Close();
             Shutdown(exitCode);
+        }
+    }
+
+    /// <summary>
+    /// 自检：远程缩放是否真的改变了远端画布。
+    /// 先在 100% 连一次记下基线，再切到目标档位（落盘 + 自动重连），
+    /// 前后各截一张图并读出「请求的 / 控件回读的」分辨率，用来区分
+    /// 「请求没变」和「服务端没接受」这两种完全不同的失败。
+    /// </summary>
+    private async Task RunUiScaleAsync(int percent, string reportPath, string? profileName)
+    {
+        var report = new StringBuilder();
+        var exitCode = 0;
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false
+        };
+        window.Topmost = true;
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            var profile = profileName is null
+                ? window.FirstProfileForTest
+                : window.FindProfileByName(profileName);
+
+            if (profile is null)
+            {
+                report.AppendLine($"PROFILE={(profileName ?? "(first)")} NOT_FOUND");
+                report.AppendLine("RESULT=fail");
+                exitCode = 8;
+            }
+            else
+            {
+                report.AppendLine($"PROFILE={profile.DisplayTitle}");
+                // 基线固定用 100%，免得上一轮留下的档位把对比搞乱
+                profile.Options.ScalePercent = 100;
+                profile.Options.DynamicResolution = true;
+
+                report.AppendLine($"CONNECT_STATE={await window.TestConnectAsync(profile)}");
+                await WaitConnectedAsync(window, 40);
+                // 远端绘制第一帧要时间，太早截图只能拍到黑屏
+                await Task.Delay(2600);
+
+                report.AppendLine($"BEFORE={window.ScaleProbeForTest()}");
+                report.AppendLine(
+                    $"BEFORE_SHOT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".before.png"))}");
+
+                await window.SetBubbleScaleForTestAsync(percent);
+                await WaitConnectedAsync(window, 40);
+                await Task.Delay(2500);
+
+                report.AppendLine($"AFTER={window.ScaleProbeForTest()}");
+                report.AppendLine(
+                    $"AFTER_SHOT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".after.png"))}");
+
+                report.AppendLine("---- 运行日志 ----");
+                report.AppendLine(window.DumpLog(60));
+            }
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
+            report.AppendLine(ex.StackTrace);
+            exitCode = 6;
+        }
+        finally
+        {
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(exitCode);
+        }
+    }
+
+    /// <summary>
+    /// 自检：「断开连接」之后应该立刻退出全屏并回主页。
+    /// 全屏时侧栏、标签栏、状态栏都藏着，留在一块静止的桌面上没有任何出口。
+    /// </summary>
+    private async Task RunUiDisconnectAsync(string reportPath, string? profileName)
+    {
+        var report = new StringBuilder();
+        var exitCode = 0;
+        var window = new MainWindow
+        {
+            SuppressConfigSave = true,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = 0,
+            Top = 0,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false
+        };
+        window.Topmost = true;
+
+        try
+        {
+            window.Show();
+            window.Activate();
+            await Task.Delay(700);
+
+            var profile = profileName is null
+                ? window.FirstProfileForTest
+                : window.FindProfileByName(profileName);
+
+            if (profile is null)
+            {
+                report.AppendLine($"PROFILE={(profileName ?? "(first)")} NOT_FOUND");
+                report.AppendLine("RESULT=fail");
+                exitCode = 8;
+            }
+            else
+            {
+                report.AppendLine($"CONNECT_STATE={await window.TestConnectAsync(profile)}");
+                await WaitConnectedAsync(window, 40);
+                await Task.Delay(1200);
+
+                window.SetFullscreenForTest(true);
+                await Task.Delay(1400);
+                report.AppendLine("BEFORE_DISCONNECT=" + window.ModeSnapshot("FULLSCREEN"));
+
+                await window.DisconnectActiveForTestAsync();
+                await Task.Delay(1800);
+                report.AppendLine("AFTER_DISCONNECT=" + window.ModeSnapshot("DISCONNECTED"));
+                report.AppendLine(
+                    $"SHOT={CaptureScreen(window, Path.ChangeExtension(reportPath, ".png"))}");
+                report.AppendLine("---- 运行日志 ----");
+                report.AppendLine(window.DumpLog(24));
+            }
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"ERROR={ex.GetType().Name}: {ex.Message}");
+            exitCode = 6;
+        }
+        finally
+        {
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(exitCode);
+        }
+    }
+
+    /// <summary>等会话真的进入 Connected（最多约 20 秒）。</summary>
+    private static async Task WaitConnectedAsync(MainWindow window, int rounds)
+    {
+        for (var i = 0; i < rounds; i++)
+        {
+            if (window.ActiveSessionState.Contains("|Connected|", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(500);
         }
     }
 

@@ -660,6 +660,15 @@ public partial class MainWindow : Window
                 {
                     SetLayoutMaximized(false);
                 }
+
+                // 远端自己掉线且自动重连没救回来：同样回主页，
+                // 别把用户留在一块静止的断开画面上。
+                if (_activeKey is ConnectionProfile active
+                    && (!_sessionViews.TryGetValue(active, out var view)
+                        || view.Session is not { State: RemoteSessionState.Connected }))
+                {
+                    Activate(HomeTabKey);
+                }
             };
         }
 
@@ -837,7 +846,8 @@ public partial class MainWindow : Window
             bubble.SetMode(_fullscreen, _layoutMaximized, canFullscreen: isActive && connected);
             bubble.SyncOptions(profile.Options.DynamicResolution,
                 profile.Options.DesktopWidth, profile.Options.DesktopHeight,
-                profile.Options.ColorDepth, profile.Options.ScalePercent);
+                profile.Options.ColorDepth, profile.Options.ScalePercent,
+                RemoteScaleSupportedOf(profile));
 
             // 掉线的那颗先把圆点转灰，别一直挂着上一个绿色
             if (!connected)
@@ -1056,10 +1066,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 远程缩放（对齐 Android 版）：按倍率缩小「请求的远端桌面尺寸」，控件再用 SmartSizing
-    /// 等比铺满本机窗口，视觉上就是放大。缩放属于 RDP 建链期协商项，连接建立后热切换无效
-    /// （旧实现调 UpdateSessionDisplaySettings 会被控件/服务端忽略，看起来就是「不生效」），
-    /// 因此选中档位后落盘并自动重连；100% 恢复「跟随窗口尺寸」。
+    /// 远程缩放（对齐 Android 版）：把档位写进建链期参数 desktopScaleFactor，由服务端
+    /// 按该 DPI 渲染会话（等价 mstsc「更改文本、应用等项目的大小」）。这是协商项，
+    /// 连接建立后改不了，因此选中档位后落盘并自动重连。
+    ///
+    /// 注意：不再用「缩小请求分辨率再让控件拉伸」那条路——实测本机控件不会把
+    /// 缩小后的画面放大，只会原尺寸摆在中间（画面反而更小）。
     /// </summary>
     private async Task ApplyScaleAsync(int percent)
     {
@@ -1075,25 +1087,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
-        var size = session?.Host.ClientSize ?? System.Drawing.Size.Empty;
-
-        // 先把按当前控件尺寸算出的请求尺寸写进配置，作为控件尚未布局好时的兜底值。
-        if (percent > 100 && size.Width >= 200 && size.Height >= 200)
-        {
-            var factor = percent / 100.0;
-            options.DesktopWidth = (int)(size.Width / factor);
-            options.DesktopHeight = (int)(size.Height / factor);
-        }
-
         options.ScalePercent = percent;
-        // 缩放档位要固定住缩小的远端桌面；100% 则恢复自适应跟随窗口。
-        options.DynamicResolution = percent <= 100;
 
         _vm.Save();
         bubble.SetScalePercent(percent);
         SyncBubbleOptions();
 
+        var session = _sessionViews.TryGetValue(profile, out var view) ? view.Session : null;
         if (session is not { State: RemoteSessionState.Connected })
         {
             FlashStatus($"远程缩放 {percent}% 已记录，下次连接生效", true, null);
@@ -1103,7 +1103,17 @@ public partial class MainWindow : Window
         FlashStatus($"远程缩放 {percent}%：正在重新连接…", true, null);
         await ReconnectAsync(profile);
         SyncBubbleOptions();
-        FlashStatus($"远程缩放 {percent}% 已生效", true, null);
+
+        // 重连后才知道这台机器的控件到底吃不吃这个参数，按结果如实反馈。
+        var supported = RemoteScaleSupportedOf(profile);
+        FlashStatus(
+            supported == false
+                ? $"缩放 {percent}% 未生效：本机远程桌面控件不支持远端显示缩放"
+                : $"远程缩放 {percent}% 已生效",
+            supported != false,
+            supported == false
+                ? "远端内容要变大，请在远端系统里调「设置 → 系统 → 显示 → 缩放」。"
+                : null);
     }
 
     /// <summary>会话已经关掉的气泡：收起来并从字典里摘掉。</summary>
@@ -1492,8 +1502,18 @@ public partial class MainWindow : Window
 
         ActiveBubble?.SyncOptions(profile.Options.DynamicResolution,
             profile.Options.DesktopWidth, profile.Options.DesktopHeight,
-            profile.Options.ColorDepth, profile.Options.ScalePercent);
+            profile.Options.ColorDepth, profile.Options.ScalePercent,
+            RemoteScaleSupportedOf(profile));
     }
+
+    /// <summary>
+    /// 该主机的会话是否支持远端显示缩放（desktopScaleFactor）。
+    /// null = 还没连过、不知道；false = 本机控件不支持，菜单里要说明。
+    /// </summary>
+    private bool? RemoteScaleSupportedOf(ConnectionProfile profile) =>
+        _sessionViews.TryGetValue(profile, out var view) && view.Session is { } session
+            ? session.RemoteScaleSupported
+            : null;
 
     /// <summary>气泡里选了分辨率：0×0 表示回到跟随窗口。</summary>
     private async Task ApplyResolutionAsync(Size size)
@@ -2018,6 +2038,20 @@ public partial class MainWindow : Window
         ActiveBubble is null
             ? Task.CompletedTask
             : ApplyResolutionAsync(new Size(width, height));
+
+    /// <summary>自检用：选一个远程缩放档位，走真实的「落盘 → 重连」路径。</summary>
+    internal Task SetBubbleScaleForTestAsync(int percent) =>
+        ActiveBubble is null
+            ? Task.CompletedTask
+            : ApplyScaleAsync(percent);
+
+    /// <summary>自检用：读出当前活动会话「请求的 / 控件回读的」分辨率与缩放属性。</summary>
+    internal string ScaleProbeForTest() =>
+        _activeKey is ConnectionProfile profile
+            && _sessionViews.TryGetValue(profile, out var view)
+            && view.Session is { } session
+                ? session.ScaleProbe()
+                : "no-session";
 
     // ================= 标签页骨架 =================
 
@@ -3123,6 +3157,19 @@ public partial class MainWindow : Window
         // 如果还停在这两种布局里，15 秒后会自动退回普通布局。
         TrackSessionAvailability();
 
+        // 用户主动断开（不是重连前的正常拆除）：立刻退出全屏/最大化。
+        // 全屏时侧栏、标签栏、状态栏全是隐藏的，等 15 秒的兜底计时器到点，
+        // 用户只会对着一块静止的桌面残影发呆，还找不到退出的入口。
+        if (activateFallback && !HasConnectedSession)
+        {
+            ExitFullscreen();
+
+            if (_layoutMaximized)
+            {
+                SetLayoutMaximized(false);
+            }
+        }
+
         _vm.Log(TunnelLogLevel.Info, $"会话「{profile.DisplayTitle}」已关闭。");
 
         if (activateFallback && Equals(_activeKey, profile))
@@ -3626,6 +3673,9 @@ public partial class MainWindow : Window
         _vm.Profiles.FirstOrDefault(p => string.Equals(p.DisplayTitle, name, StringComparison.Ordinal)
                                          || string.Equals(p.Name, name, StringComparison.Ordinal));
 
+    /// <summary>自检用：配置列表里的第一条（没指定名字时用它）。</summary>
+    internal ConnectionProfile? FirstProfileForTest => _vm.Profiles.FirstOrDefault();
+
     /// <summary>自检用：走首页那条「连接 / 最大化连接」路径。</summary>
     internal Task ConnectFromHomeForTestAsync(ConnectionProfile profile, bool maximize) =>
         ConnectFromHomeAsync(profile, maximize);
@@ -3696,7 +3746,12 @@ public partial class MainWindow : Window
 
     internal async Task<string> TestConnectAsync(ConnectionProfile profile)
     {
-        _vm.Profiles.Insert(0, profile);
+        // 自检拿到的往往是配置库里已有的对象，重复 Insert 会在侧栏里堆出一串同名主机。
+        if (!_vm.Profiles.Contains(profile))
+        {
+            _vm.Profiles.Insert(0, profile);
+        }
+
         _vm.SelectedProfile = profile;
         await StartSessionAsync(profile);
 
