@@ -18,3 +18,6 @@ publish.zip
 
 # 供 GitHub 使用的干净快照（独立 git 仓库，仅一个初始提交，不关联远端）
 /github-snapshot/
+
+# 临时脚本
+.tmp-*.ps1
