@@ -20,7 +20,14 @@
 
             <!-- ===== 全局代理 ===== -->
             <TextBlock Text="全局代理" FontSize="14" FontWeight="SemiBold" />
-            <StackPanel x:Name="ProxyForm">
+
+            <!-- 多条全局代理：一行标签切换，末尾「＋」增加，选中项的标签上带「✕」删除 -->
+            <WrapPanel x:Name="ProxyTabs" Orientation="Horizontal" Margin="0,8,0,0" />
+            <TextBlock Style="{StaticResource Hint}" MaxWidth="560" HorizontalAlignment="Left"
+                       Margin="0,6,0,0" TextWrapping="Wrap"
+                       Text="可配多条：「＋」新增一条，选中某条后点标签上的「✕」删除它。主机在「代理」页的「代理来源」里选择具体用哪一条。" />
+
+            <StackPanel x:Name="ProxyForm" Margin="0,12,0,0">
                 <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
                 <ComboBox x:Name="ProxyTypeBox" Width="440" HorizontalAlignment="Left"
                           DisplayMemberPath="Label"
@@ -54,14 +61,9 @@
                             <PasswordBox Grid.Column="2" x:Name="ProxyPasswordBox"
                                          PasswordChanged="OnProxyPasswordChanged" />
                         </Grid>
-                        <CheckBox Content="由代理解析目标域名（推荐）"
-                                  IsChecked="{Binding RemoteDns}"
-                                  Margin="0,10,0,0" />
-
-                        <TextBlock Text="连接超时（秒）" Style="{StaticResource FieldLabel}"
-                                   Margin="0,10,0,4" />
-                        <TextBox Width="84" HorizontalAlignment="Left"
-                                 Text="{Binding ConnectTimeoutSeconds, TargetNullValue=15}" />
+                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
+                                   Margin="0,6,0,0" TextWrapping="Wrap"
+                                   Text="目标域名一律交给代理服务器解析（远端 DNS），本机不需要能解析目标。" />
                     </StackPanel>
                 </Grid>
             </StackPanel>

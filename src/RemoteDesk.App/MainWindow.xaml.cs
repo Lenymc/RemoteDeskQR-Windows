@@ -49,20 +49,9 @@ public partial class MainWindow : Window
         DataContext = _vm;
         _vm.Load();
 
-        // 「使用全局代理」的主机在列表/卡片上要显示全局代理摘要，把全局配置挂上去
-        ProxySettings.GlobalFallback = _uiState.GlobalProxy;
-        _uiState.GlobalProxy.PropertyChanged += (_, _) =>
-        {
-            foreach (var profile in _vm.Profiles)
-            {
-                profile.RefreshProxySummary();
-            }
-
-            if (!SuppressConfigSave)
-            {
-                _uiState.Save();
-            }
-        };
+        // 「使用全局代理」的主机在列表/卡片上要显示全局代理摘要，把全局代理列表挂上去；
+        // 列表里的每一条都要监听（改了即落盘 + 刷新摘要），增删之后重新挂一遍。
+        TrackGlobalProxies();
 
         BuildConfigTab();
         BuildSettingsTab();
@@ -115,6 +104,91 @@ public partial class MainWindow : Window
                 UpdateFloatingBubble();
             }
         };
+    }
+
+    /// <summary>
+    /// 把全局代理列表整体挂给 Core（ConnectionProfile 按 Id 取值），
+    /// 并给每一条挂上「改动即落盘 + 刷新主机摘要」的监听。增删代理之后要再调一次。
+    /// </summary>
+    private void TrackGlobalProxies()
+    {
+        if (_uiState.GlobalProxies.Count == 0)
+        {
+            _uiState.GlobalProxies.Add(new ProxySettings());
+        }
+
+        ProxySettings.GlobalProxies = _uiState.GlobalProxies;
+
+        foreach (var proxy in _uiState.GlobalProxies)
+        {
+            proxy.PropertyChanged -= OnGlobalProxyChanged;
+            proxy.PropertyChanged += OnGlobalProxyChanged;
+        }
+
+        RefreshGlobalProxySummaries();
+    }
+
+    private void OnGlobalProxyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        // Id 是稳定标识，改它不影响展示，也不必落盘
+        if (e.PropertyName == nameof(ProxySettings.Id))
+        {
+            return;
+        }
+
+        RefreshGlobalProxySummaries();
+
+        if (!SuppressConfigSave)
+        {
+            _uiState.Save();
+        }
+    }
+
+    /// <summary>全局代理改过之后，列表/卡片上「全局代理 N（…）」那行要跟着变。</summary>
+    private void RefreshGlobalProxySummaries()
+    {
+        foreach (var profile in _vm.Profiles)
+        {
+            profile.RefreshProxySummary();
+        }
+    }
+
+    /// <summary>
+    /// 某条全局代理被删掉后，主机里可能还记着它的 Id：清成空串，
+    /// 由 ProxySettings.FindGlobal 回退到列表第一条，不会指向上不存在的代理。
+    /// </summary>
+    private void ClearDanglingGlobalProxyIds()
+    {
+        var changed = false;
+
+        foreach (var profile in _vm.Profiles)
+        {
+            if (!profile.UseGlobalProxy || string.IsNullOrEmpty(profile.GlobalProxyId))
+            {
+                continue;
+            }
+
+            var alive = false;
+            foreach (var proxy in _uiState.GlobalProxies)
+            {
+                if (string.Equals(proxy.Id, profile.GlobalProxyId, StringComparison.Ordinal))
+                {
+                    alive = true;
+                    break;
+                }
+            }
+
+            if (!alive)
+            {
+                profile.GlobalProxyId = string.Empty;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            _vm.Save();
+        }
     }
 
     private void OnSidebarSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -2389,6 +2463,21 @@ public partial class MainWindow : Window
 
             CloseSettingsTab();
             FlashStatus("全局设置已保存", true, null);
+        };
+
+        // 增删了全局代理：重新挂监听、清理主机里指向已删代理的引用、落盘并刷新只读展示
+        _settingsView.GlobalProxiesChanged += (_, _) =>
+        {
+            TrackGlobalProxies();
+            ClearDanglingGlobalProxyIds();
+
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            _editor.RefreshProxySources();
+            FlashStatus($"全局代理共 {_uiState.GlobalProxies.Count} 条", true, null);
         };
 
         ContentHost.Children.Add(_settingsView);

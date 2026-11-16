@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using RemoteDesk.Core.Models;
 
 namespace RemoteDesk.App.Views;
 
@@ -17,7 +18,7 @@ internal sealed record GestureOption(BubbleAction Value, string Label);
 
 /// <summary>
 /// 全局设置页（标签页，不再弹窗）：全局代理、悬浮气泡（大小 / 边框颜色 / 手势 / 悬停时长）、全局快捷键。
-/// 全局代理直接绑定 UiState.GlobalProxy（Property 改变即落盘，主窗口已挂监听）；
+/// 全局代理直接绑定 UiState.GlobalProxies 里选中的那一条（Property 改变即落盘，主窗口已挂监听）；
 /// 气泡大小、边框颜色、快捷键变化通过事件交给主窗口即时应用。
 /// 快捷键录制走 PreviewKeyDown——按键在控件层面先被截住，不会漏给里面的输入控件。
 /// </summary>
@@ -59,6 +60,10 @@ internal partial class GlobalSettingsView : UserControl
     private bool _loadingSizes;
     private bool _loadingGestures;
     private bool _loadingOpacity;
+    private bool _syncingProxyPassword;
+
+    /// <summary>全局代理标签里当前选中的那一条（表单绑它）。</summary>
+    private ProxySettings _selectedProxy = new();
 
     /// <summary>开始录制快捷键：主窗口要先撤掉已注册热键，否则系统把组合键吞掉录不到。</summary>
     public event EventHandler? CaptureStarted;
@@ -78,6 +83,9 @@ internal partial class GlobalSettingsView : UserControl
     /// <summary>透明度滑杆改动（传出透明程度 0 ~ 0.9），与气泡菜单共用一份配置。</summary>
     public event EventHandler<double>? BubbleOpacityChosen;
 
+    /// <summary>全局代理增删（列表结构变了）：主窗口要重新挂监听、落盘，并刷新主机的只读展示。</summary>
+    public event EventHandler? GlobalProxiesChanged;
+
     /// <summary>点了「保存」：落盘并关闭设置标签回主页（对齐 Android 版）。</summary>
     public event EventHandler? SaveRequested;
 
@@ -87,10 +95,9 @@ internal partial class GlobalSettingsView : UserControl
 
         _state = state;
 
-        // 代理表单直接绑全局代理对象：改一处 = 改 UiState，落盘由主窗口的 PropertyChanged 监听完成
-        ProxyForm.DataContext = state.GlobalProxy;
+        // 代理表单绑「当前选中的那一条」全局代理：改一处 = 改 UiState，落盘由主窗口的监听完成
         ProxyTypeBox.ItemsSource = vm.ProxyTypeOptions;
-        ProxyPasswordBox.Password = state.GlobalProxy.Password;
+        BuildProxyTabs();
 
         _minimize = HotkeyBinding.Parse(state.MinimizeHotkey);
         _escape = HotkeyBinding.Parse(state.EscapeHotkey);
@@ -405,12 +412,174 @@ internal partial class GlobalSettingsView : UserControl
         }
     }
 
-    // ================= 全局代理 =================
+    // ================= 全局代理（多条） =================
+
+    /// <summary>按 UiState.GlobalProxies 重建「全局代理 1 / 2 …＋」标签行，并把表单绑到选中项。</summary>
+    private void BuildProxyTabs()
+    {
+        var list = _state.GlobalProxies;
+        if (list.Count == 0)
+        {
+            list.Add(new ProxySettings());
+        }
+
+        if (!list.Contains(_selectedProxy))
+        {
+            _selectedProxy = list[0];
+        }
+
+        ProxyTabs.Children.Clear();
+
+        for (var i = 0; i < list.Count; i++)
+        {
+            ProxyTabs.Children.Add(MakeProxyTab(list[i], i + 1));
+        }
+
+        ProxyTabs.Children.Add(MakeAddProxyButton());
+        BindProxyForm(_selectedProxy);
+    }
+
+    /// <summary>一条代理的标签：选中态高亮；选中的那条右侧多一个「✕」用来删除。</summary>
+    private Border MakeProxyTab(ProxySettings proxy, int ordinal)
+    {
+        var selected = ReferenceEquals(proxy, _selectedProxy);
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+
+        content.Children.Add(new TextBlock
+        {
+            Text = $"全局代理 {ordinal}",
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = selected
+                ? (Brush)FindResource("AccentDarkBrush")
+                : (Brush)FindResource("TextBrush")
+        });
+
+        if (selected)
+        {
+            var remove = new TextBlock
+            {
+                Text = "✕",
+                FontSize = 11,
+                Margin = new Thickness(8, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = DeleteProxyTip,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("SubTextBrush")
+            };
+            remove.MouseEnter += (_, _) => remove.Foreground = (Brush)FindResource("DangerBrush");
+            remove.MouseLeave += (_, _) => remove.Foreground = (Brush)FindResource("SubTextBrush");
+            remove.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;   // 别让外层的「选中」再处理一次
+                RemoveProxy(proxy);
+            };
+            content.Children.Add(remove);
+        }
+
+        var border = new Border
+        {
+            Child = content,
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 6, 6),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            Background = new SolidColorBrush(selected
+                ? Color.FromRgb(0xE8, 0xF0, 0xFE)
+                : Color.FromRgb(0xF7, 0xF9, 0xFC)),
+            BorderBrush = selected
+                ? (Brush)FindResource("AccentBrush")
+                : (Brush)FindResource("LineBrush"),
+            ToolTip = proxy.Summary
+        };
+
+        border.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (!ReferenceEquals(proxy, _selectedProxy))
+            {
+                _selectedProxy = proxy;
+                BuildProxyTabs();
+            }
+        };
+
+        return border;
+    }
+
+    private const string DeleteProxyTip = "删除这条全局代理";
+
+    private Button MakeAddProxyButton()
+    {
+        var add = new Button
+        {
+            Content = "＋",
+            Style = (Style)FindResource("SecondaryButton"),
+            Padding = new Thickness(9, 2, 9, 2),
+            Margin = new Thickness(0, 0, 0, 6),
+            FontSize = 13,
+            ToolTip = "增加一条全局代理"
+        };
+        add.Click += OnAddProxyClick;
+        return add;
+    }
+
+    private void OnAddProxyClick(object sender, RoutedEventArgs e)
+    {
+        var proxy = new ProxySettings();
+        _state.GlobalProxies.Add(proxy);
+        _selectedProxy = proxy;
+        BuildProxyTabs();
+        GlobalProxiesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>删除当前这条：至少保留一条（删光了就补一条空的），选中项顺移到相邻的一条。</summary>
+    private void RemoveProxy(ProxySettings proxy)
+    {
+        var list = _state.GlobalProxies;
+        var index = list.IndexOf(proxy);
+        if (index < 0)
+        {
+            return;
+        }
+
+        list.RemoveAt(index);
+
+        if (list.Count == 0)
+        {
+            list.Add(new ProxySettings());
+        }
+
+        _selectedProxy = list[Math.Min(index, list.Count - 1)];
+        BuildProxyTabs();
+        GlobalProxiesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>把表单绑到选中的那条代理（密码框不走绑定，手动灌一次）。</summary>
+    private void BindProxyForm(ProxySettings proxy)
+    {
+        ProxyForm.DataContext = proxy;
+
+        _syncingProxyPassword = true;
+        try
+        {
+            ProxyPasswordBox.Password = proxy.Password;
+        }
+        finally
+        {
+            _syncingProxyPassword = false;
+        }
+    }
 
     private void OnProxyPasswordChanged(object sender, RoutedEventArgs e)
     {
-        // PasswordBox 不走双向绑定，直接把明文写进全局代理对象（落盘时由 DPAPI 加密）
-        _state.GlobalProxy.Password = ProxyPasswordBox.Password;
+        if (_syncingProxyPassword)
+        {
+            return;
+        }
+
+        // PasswordBox 不走双向绑定，直接把明文写进选中的代理对象（落盘时由 DPAPI 加密）
+        _selectedProxy.Password = ProxyPasswordBox.Password;
     }
 
     // ================= 快捷键录制 =================

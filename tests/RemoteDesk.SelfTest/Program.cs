@@ -91,31 +91,31 @@ internal static class Program
             }
         });
 
-        await Test("SOCKS5（RemoteDns=true）域名交给代理，ATYP 应为 3", async () =>
+        await Test("SOCKS5 域名原样交给代理（ATYP 应为 3）", async () =>
         {
             await using var echo = new EchoServer();
             await using var proxy = new Socks5ProxyMock();
-            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null, remoteDns: true);
+            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null);
             await using var conn = await connector.ConnectAsync("localhost", echo.Port, Ct(5));
             Assert(proxy.LastAtyp == 0x03, $"域名的 ATYP 应为 3，实际 {proxy.LastAtyp}");
             Assert(proxy.LastHost == "localhost", $"代理收到的域名不对：{proxy.LastHost}");
             Assert(await EchoRoundTripAsync(conn.Stream, Ct(5)), "回显内容不一致");
         });
 
-        await Test("SOCKS5（RemoteDns=false）本地解析，ATYP 应为 1", async () =>
+        await Test("SOCKS5 IP 字面量走 ATYP=1，不经代理解析", async () =>
         {
             await using var echo = new EchoServer();
             await using var proxy = new Socks5ProxyMock();
-            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null, remoteDns: false);
-            await using var conn = await connector.ConnectAsync("localhost", echo.Port, Ct(5));
-            Assert(proxy.LastAtyp == 0x01, $"本地解析后 ATYP 应为 1，实际 {proxy.LastAtyp}");
+            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null);
+            await using var conn = await connector.ConnectAsync("127.0.0.1", echo.Port, Ct(5));
+            Assert(proxy.LastAtyp == 0x01, $"IP 字面量的 ATYP 应为 1，实际 {proxy.LastAtyp}");
         });
 
         await Test("SOCKS4a（域名）建立隧道并回显", async () =>
         {
             await using var echo = new EchoServer();
             await using var proxy = new Socks4ProxyMock();
-            var connector = new Socks4Connector("127.0.0.1", proxy.Port, "testuser", remoteDns: true);
+            var connector = new Socks4Connector("127.0.0.1", proxy.Port, "testuser");
             await using var conn = await connector.ConnectAsync("localhost", echo.Port, Ct(5));
             Assert(proxy.LastHost == "localhost", $"SOCKS4a 应把域名传给代理，实际 {proxy.LastHost}");
             Assert(proxy.LastUserId == "testuser", $"USERID 不对：{proxy.LastUserId}");
@@ -131,8 +131,7 @@ internal static class Program
             {
                 Type = ProxyType.Socks5,
                 Host = "127.0.0.1",
-                Port = proxy.Port,
-                RemoteDns = true
+                Port = proxy.Port
             };
 
             var connector = ProxyConnectorFactory.Create(settings);

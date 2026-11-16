@@ -23,6 +23,7 @@ public sealed class ConnectionProfile : ObservableObject
     private ProxySettings _proxy = new();
     private RdpOptions _options = new();
     private bool _useGlobalProxy;
+    private string _globalProxyId = string.Empty;
 
     /// <summary>本连接是否有活动会话。仅用于界面状态点，不参与序列化。</summary>
     [JsonIgnore]
@@ -257,10 +258,25 @@ public sealed class ConnectionProfile : ObservableObject
         }
     }
 
-    /// <summary>实际用于建链的代理：勾了「使用全局代理」就取全局配置，否则取本条的。</summary>
+    /// <summary>
+    /// 用哪一条全局代理（ProxySettings.Id）。空串 = 老配置或没选过，按「全局代理列表的第一个」走。
+    /// </summary>
+    public string GlobalProxyId
+    {
+        get => _globalProxyId;
+        set
+        {
+            if (Set(ref _globalProxyId, value ?? string.Empty))
+            {
+                Raise(nameof(ProxySummary));
+            }
+        }
+    }
+
+    /// <summary>实际用于建链的代理：勾了「使用全局代理」就按 Id 取全局列表里的那条，否则取本条的。</summary>
     [JsonIgnore]
-    public ProxySettings EffectiveProxy => UseGlobalProxy && ProxySettings.GlobalFallback is { } global
-        ? global
+    public ProxySettings EffectiveProxy => UseGlobalProxy
+        ? ProxySettings.FindGlobal(_globalProxyId) ?? _proxy
         : _proxy;
 
     public RdpOptions Options
@@ -280,9 +296,11 @@ public sealed class ConnectionProfile : ObservableObject
 
     [JsonIgnore]
     public string ProxySummary => UseGlobalProxy
-        ? ProxySettings.GlobalFallback is { } g && g.IsProxyEnabled
-            ? $"全局 {g.Summary}"
-            : "全局代理（未启用，直连）"
+        ? ProxySettings.FindGlobal(_globalProxyId) is { } g
+            ? g.IsProxyEnabled
+                ? $"{g.DisplayName}（{g.Summary}）"
+                : $"{g.DisplayName}（未启用，直连）"
+            : "全局代理（未配置）"
         : Proxy.Summary;
 
     /// <summary>反序列化后调用，补全集合内的默认值并刷新派生属性。</summary>
@@ -319,6 +337,7 @@ public sealed class ConnectionProfile : ObservableObject
             CardColor = CardColor,
             Proxy = Proxy.Clone(),
             UseGlobalProxy = UseGlobalProxy,
+            GlobalProxyId = GlobalProxyId,
             Options = Options.Clone()
         };
         return copy;

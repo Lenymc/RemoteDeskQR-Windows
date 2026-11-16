@@ -90,10 +90,18 @@ internal sealed class UiState
     public int BubbleOpacityVersion { get; set; }
 
     /// <summary>
-    /// 全局代理：勾了「使用全局代理」的主机都走这一份配置。
-    /// 密码随 ProxySettings 的 DPAPI 逻辑落盘；Type=None 表示全局代理未启用（直连）。
+    /// 全局代理列表：勾了「使用全局代理」的主机按 Id 选其中一条。
+    /// 密码随 ProxySettings 的 DPAPI 逻辑落盘；Type=None 表示这条代理未启用（直连）。
+    /// 至少保留一条（界面上的 + / ✕ 负责增减）。
     /// </summary>
-    public ProxySettings GlobalProxy { get; set; } = new();
+    public List<ProxySettings> GlobalProxies { get; set; } = new();
+
+    /// <summary>
+    /// 旧版单条全局代理字段，只用于升级迁移：Load 时并进 GlobalProxies 再清空，
+    /// 之后再落盘就不会写回这个字段了。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProxySettings? GlobalProxy { get; set; }
 
     // ---- 主窗口位置与尺寸 ----
     // 全部可空：老版本的 ui.json 里没有这几个字段，反序列化后就是 null，
@@ -145,8 +153,21 @@ internal sealed class UiState
                 return new UiState();
             }
 
-            // 老版本 ui.json 没有 GlobalProxy 字段时反序列化出来可能是 null
-            state.GlobalProxy ??= new ProxySettings();
+            // 老版本 ui.json 只有单条 GlobalProxy：并进列表后清空旧字段，至少留一条可编辑的
+            state.GlobalProxies ??= new List<ProxySettings>();
+            if (state.GlobalProxies.Count == 0 && state.GlobalProxy is { } legacy)
+            {
+                state.GlobalProxies.Add(legacy);
+            }
+
+            state.GlobalProxy = null;
+            if (state.GlobalProxies.Count == 0)
+            {
+                state.GlobalProxies.Add(new ProxySettings());
+            }
+
+            // Id 不需要补：老配置没有该字段时，反序列化前属性初始化器已生成 GUID，
+            // 显式写空的值也会被 setter 拒掉。
 
             // 手改过界的值收敛一下，避免计时器拿到负数或超大数
             state.BubbleHoverDelayMs = Math.Clamp(state.BubbleHoverDelayMs, 0, 10000);

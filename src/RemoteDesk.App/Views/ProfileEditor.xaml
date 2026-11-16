@@ -168,10 +168,7 @@
                     <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" />
                         <ComboBox x:Name="ProxySourceBox" Width="440" HorizontalAlignment="Left"
-                                  SelectionChanged="OnProxySourceChanged">
-                            <ComboBoxItem Content="自定义代理配置" Tag="custom" />
-                            <ComboBoxItem Content="使用全局代理" Tag="global" />
-                        </ComboBox>
+                                  SelectionChanged="OnProxySourceChanged" />
                         <TextBlock x:Name="GlobalProxyHint" Style="{StaticResource Hint}"
                                    MaxWidth="440" HorizontalAlignment="Left" Margin="0,6,0,0"
                                    Text="连接、测连通、系统 mstsc 打开都走下面这份全局代理；要改配置请到顶栏「全局设置」。"
@@ -183,13 +180,11 @@
                                 CornerRadius="6" Padding="12,10" Margin="0,10,0,0"
                                 Width="440" HorizontalAlignment="Left" Visibility="Collapsed">
                             <StackPanel>
-                                <TextBlock Text="全局代理配置（只读，在「全局设置」里修改）"
+                                <TextBlock x:Name="GlobalProxyNameText" Text="全局代理配置（只读，在「全局设置」里修改）"
                                            FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" />
                                 <TextBlock x:Name="GlobalProxyTypeText" FontSize="12" Margin="0,2,0,0" />
                                 <TextBlock x:Name="GlobalProxyAddressText" FontSize="12" Margin="0,2,0,0" />
                                 <TextBlock x:Name="GlobalProxyAccountText" FontSize="12" Margin="0,2,0,0" />
-                                <TextBlock x:Name="GlobalProxyRemoteDnsText" FontSize="12" Margin="0,2,0,0" />
-                                <TextBlock x:Name="GlobalProxyTimeoutText" FontSize="12" Margin="0,2,0,0" />
                             </StackPanel>
                         </Border>
 
@@ -229,18 +224,7 @@
                                                  PasswordChanged="OnProxyPasswordChanged" />
                                 </Grid>
                                 <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                           Text="HTTP 代理仅支持 Basic 认证（绝大多数正向代理都支持）；若代理是 NTLM/Negotiate，需要先在代理侧放开或改用 SOCKS。SOCKS4 只有 USERID，没有密码字段。" />
-
-                                <CheckBox Content="由代理解析目标域名（推荐）"
-                                          IsChecked="{Binding SelectedProfile.Proxy.RemoteDns}"
-                                          Margin="0,10,0,0" />
-                                <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                           Text="勾选：把域名原样交给代理，适合目标在内网、本机 DNS 解析不到的情况。取消：本机先解析成 IP 再连，适用于不支持域名的 HTTP 代理。" />
-
-                                <TextBlock Text="连接超时（秒）" Style="{StaticResource FieldLabel}"
-                                           Margin="0,10,0,4" />
-                                <TextBox Width="84" HorizontalAlignment="Left"
-                                         Text="{Binding SelectedProfile.Proxy.ConnectTimeoutSeconds}" />
+                                           Text="HTTP 代理仅支持 Basic 认证（绝大多数正向代理都支持）；若代理是 NTLM/Negotiate，需要先在代理侧放开或改用 SOCKS。SOCKS4 只有 USERID，没有密码字段。代理一律由代理服务器解析目标域名。" />
                             </StackPanel>
                         </Grid>
                         </StackPanel>

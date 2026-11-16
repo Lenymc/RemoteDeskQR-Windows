@@ -19,11 +19,11 @@ public static class ProxyConnectorFactory
 
             ProxyType.Socks5 => new Socks5Connector(
                 settings.Host, settings.Port, settings.UserName, settings.Password,
-                settings.RemoteDns, settings.ConnectTimeoutSeconds),
+                settings.ConnectTimeoutSeconds),
 
             ProxyType.Socks4 => new Socks4Connector(
                 settings.Host, settings.Port, settings.UserName,
-                settings.RemoteDns, settings.ConnectTimeoutSeconds),
+                settings.ConnectTimeoutSeconds),
 
             _ => throw new NotSupportedException($"不支持的代理类型：{settings.Type}")
         };
