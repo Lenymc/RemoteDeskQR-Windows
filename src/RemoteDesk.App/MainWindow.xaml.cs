@@ -1291,6 +1291,7 @@ public partial class MainWindow : Window
     private void LayoutBubbles()
     {
         var rect = ContentBounds();
+        var scale = ContentDpiScale();
 
         foreach (var (profile, bubble) in OrderedBubblesWithProfiles())
         {
@@ -1301,7 +1302,7 @@ public partial class MainWindow : Window
                 ? r
                 : _uiState.BubbleTopRatio;
 
-            bubble.Place(rect, !onLeft, ratio);
+            bubble.Place(rect, scale, !onLeft, ratio);
         }
     }
 
@@ -1413,7 +1414,7 @@ public partial class MainWindow : Window
                 : string.Join(" / ", OrderedBubbles().Select(b => $"{b.HostTitle}[{b.StateForDiagnostics}]"));
             var rect = ContentBounds();
             var line = $"气泡诊断 mode={mode} 活动标签={(_activeKey is ConnectionProfile ? "会话" : "非会话")} "
-                       + $"颗数={_bubbles.Count} 内容区=({rect.Left:0},{rect.Top:0})-({rect.Right:0},{rect.Bottom:0}) | {bubbles}";
+                       + $"颗数={_bubbles.Count} 内容区px=({rect.Left:0},{rect.Top:0})-({rect.Right:0},{rect.Bottom:0}) | {bubbles}";
 
             if (line == _lastBubbleDiag && DateTime.UtcNow - _lastBubbleDiagAt < TimeSpan.FromSeconds(5))
             {
@@ -1430,25 +1431,61 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>内容区在屏幕坐标系里的矩形（DIP）。气泡贴着它的右缘。</summary>
+    /// <summary>
+    /// 内容区在屏幕坐标系里的矩形（**物理像素**）。气泡贴着它的右缘。
+    /// 这里不做 DIP 换算：跨屏不同缩放时，Window.Left/Top 的 DIP 换算依赖窗口当前所在显示器，
+    /// 算出来的值再喂回去会差一个系数（笔记本 125% + 外接 100% 时气泡直接被推到屏幕外）。
+    /// 气泡统一按物理像素落位（SetWindowPos），所以这里也返回物理像素。
+    /// </summary>
+    /// <summary>还没布局完时的兜底：整块虚拟桌面（物理像素）。气泡至少落在某一台显示器上，别跑到屏幕外。</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    /// <summary>按物理像素取整个虚拟桌面矩形；拿不到返回 null。</summary>
+    private static Rect? VirtualDesktopPx()
+    {
+        const int SmXVirtualScreen = 76, SmYVirtualScreen = 77;
+        const int SmCxVirtualScreen = 78, SmCyVirtualScreen = 79;
+
+        var width = GetSystemMetrics(SmCxVirtualScreen);
+        var height = GetSystemMetrics(SmCyVirtualScreen);
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        return new Rect(
+            GetSystemMetrics(SmXVirtualScreen),
+            GetSystemMetrics(SmYVirtualScreen),
+            width,
+            height);
+    }
+
     private Rect ContentBounds()
     {
         if (ContentHost.ActualWidth <= 0 || ContentHost.ActualHeight <= 0)
         {
-            return new Rect(0, 0, 800, 600);
+            // 还没布局完：退回整块虚拟桌面，避免把气泡算到 (0,0) 那种离谱位置
+            return VirtualDesktopPx() ?? new Rect(0, 0, 800, 600);
         }
 
-        var dpi = VisualTreeHelper.GetDpi(ContentHost);
         var p0 = ContentHost.PointToScreen(new Point(0, 0));
         var p1 = ContentHost.PointToScreen(
             new Point(ContentHost.ActualWidth, ContentHost.ActualHeight));
 
-        // PointToScreen 是设备像素，Window.Left/Top 要 DIP，按当前 DPI 换算
+        // PointToScreen 在 PerMonitorV2 下返回设备（物理）像素，直接用
         return new Rect(
-            p0.X / dpi.DpiScaleX,
-            p0.Y / dpi.DpiScaleY,
-            Math.Max(1, (p1.X - p0.X) / dpi.DpiScaleX),
-            Math.Max(1, (p1.Y - p0.Y) / dpi.DpiScaleY));
+            p0.X,
+            p0.Y,
+            Math.Max(1, p1.X - p0.X),
+            Math.Max(1, p1.Y - p0.Y));
+    }
+
+    /// <summary>内容区所在显示器的缩放系数（气泡尺寸是 DIP，折成像素时用）。</summary>
+    private double ContentDpiScale()
+    {
+        var scale = VisualTreeHelper.GetDpi(ContentHost).DpiScaleX;
+        return scale > 0 ? scale : 1.0;
     }
 
     /// <summary>
