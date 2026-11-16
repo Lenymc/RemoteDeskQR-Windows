@@ -22,6 +22,21 @@ public partial class ProfileEditor : UserControl
     /// <summary>请求用系统 mstsc 在新窗口打开当前连接（备选方案）。</summary>
     public event EventHandler? OpenExternalRequested;
 
+    /// <summary>点「保存」：由主窗口落盘并收起配置页。</summary>
+    public event EventHandler? SaveRequested;
+
+    /// <summary>点「取消」：由主窗口把配置恢复成进入编辑时的样子并收起配置页。</summary>
+    public event EventHandler? CancelRequested;
+
+    /// <summary>配置对象被整体换过值（例如「取消」恢复快照）后，把不走绑定的控件刷新一遍。</summary>
+    public void RefreshFromModel() => SyncPasswordBoxes();
+
+    private void OnSaveClick(object sender, RoutedEventArgs e)
+        => SaveRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnCancelClick(object sender, RoutedEventArgs e)
+        => CancelRequested?.Invoke(this, EventArgs.Empty);
+
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_vm is not null)

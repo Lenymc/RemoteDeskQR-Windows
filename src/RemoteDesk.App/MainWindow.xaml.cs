@@ -42,6 +42,12 @@ public partial class MainWindow : Window
     private object _activeKey = ConfigTabKey;
     private readonly UiState _uiState = UiState.Load();
 
+    /// <summary>进入配置页时留的值快照：「取消」用它把表单恢复原样。</summary>
+    private ConnectionProfile? _editSnapshot;
+
+    /// <summary>当前编辑的是刚「新建」出来、还没保存过的主机：取消时直接从列表里移除。</summary>
+    private bool _editingIsNew;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -63,6 +69,15 @@ public partial class MainWindow : Window
             if (e.PropertyName == nameof(ViewModels.MainViewModel.SelectedProfile))
             {
                 UpdateConfigTabTitle();
+
+                // 表单是即时改在对象上的：换主机前先把上一台的改动落盘，
+                // 再按新主机重新取快照（「取消」只影响当前这一台）
+                if (_editSnapshot is not null)
+                {
+                    _vm.Save();
+                    _editSnapshot = _vm.SelectedProfile?.Snapshot();
+                    _editingIsNew = false;
+                }
             }
         };
 
@@ -2355,6 +2370,8 @@ public partial class MainWindow : Window
     {
         _editor = new ProfileEditor();
         _editor.OpenExternalRequested += OnOpenExternalRequested;
+        _editor.SaveRequested += (_, _) => CommitProfileEdit();
+        _editor.CancelRequested += (_, _) => CancelProfileEdit();
         ContentHost.Children.Add(_editor);
 
         EnsureConfigTab();
@@ -2577,11 +2594,69 @@ public partial class MainWindow : Window
     }
 
     /// <summary>打开配置页并选中指定主机（侧栏右键「编辑」、首页「新建」都走这里）。</summary>
-    private void OpenConfigTab(ConnectionProfile profile)
+    private void OpenConfigTab(ConnectionProfile profile, bool isNew = false)
     {
-        _vm.SelectedProfile = profile;
+        if (!ReferenceEquals(_vm.SelectedProfile, profile))
+        {
+            _vm.SelectedProfile = profile;
+        }
+
+        _editSnapshot = profile.Snapshot();
+        _editingIsNew = isNew;
+
         EnsureConfigTab();
         Activate(ConfigTabKey);
+    }
+
+    /// <summary>
+    /// 配置页「保存」：当前表单本来就写在对象上，这里落盘后收起配置页。
+    /// </summary>
+    private void CommitProfileEdit()
+    {
+        if (_vm.SelectedProfile is { } profile)
+        {
+            _vm.Save();
+            _editSnapshot = profile.Snapshot();
+            _vm.Log(TunnelLogLevel.Info, $"已保存连接配置「{profile.DisplayTitle}」。");
+            FlashStatus($"「{profile.DisplayTitle}」配置已保存", true, null);
+        }
+
+        _editingIsNew = false;
+        CloseConfigTab();
+    }
+
+    /// <summary>
+    /// 配置页「取消」：把表单恢复成进入编辑时的样子并落盘；刚新建还没保存过的那台直接移除。
+    /// </summary>
+    private void CancelProfileEdit()
+    {
+        var profile = _vm.SelectedProfile;
+
+        if (profile is not null && _editingIsNew)
+        {
+            var index = _vm.Profiles.IndexOf(profile);
+            _vm.Profiles.Remove(profile);
+
+            _vm.SelectedProfile = _vm.Profiles.Count == 0
+                ? null
+                : _vm.Profiles[Math.Clamp(index - 1, 0, _vm.Profiles.Count - 1)];
+
+            _vm.Save();
+            _vm.Log(TunnelLogLevel.Info, "已放弃新建的连接。");
+            FlashStatus("已放弃新建的连接", true, null);
+        }
+        else if (profile is not null && _editSnapshot is { } snapshot)
+        {
+            profile.RestoreFrom(snapshot);
+            _editor.RefreshFromModel();
+            _vm.Save();
+            _vm.Log(TunnelLogLevel.Info, $"已撤销对「{profile.DisplayTitle}」的改动。");
+            FlashStatus("已取消修改", true, null);
+        }
+
+        _editSnapshot = null;
+        _editingIsNew = false;
+        CloseConfigTab();
     }
 
     /// <summary>标签页标题跟着左栏选中的主机走：配置 · 主机名。</summary>
@@ -3570,7 +3645,7 @@ public partial class MainWindow : Window
     {
         var profile = _vm.CreateNewProfile();
         _vm.Profiles.Add(profile);
-        OpenConfigTab(profile);
+        OpenConfigTab(profile, isNew: true);
         _vm.Save();
         _vm.Log(TunnelLogLevel.Info, $"已新建连接「{profile.Name}」，请填写目标地址与代理信息。");
     }

@@ -321,6 +321,53 @@ public sealed class ConnectionProfile : ObservableObject
     /// <summary>全局代理配置变了：走全局代理的主机摘要要跟着刷新。</summary>
     public void RefreshProxySummary() => Raise(nameof(ProxySummary));
 
+    /// <summary>
+    /// 值快照：进配置页时留一份，点「取消」时用它把表单恢复原样。
+    /// Id 与回环地址照样复制 —— 恢复时不能换身份，否则会话、凭据都对不上。
+    /// </summary>
+    public ConnectionProfile Snapshot() => new()
+    {
+        Id = Id,
+        Name = Name,
+        Host = Host,
+        Port = Port,
+        UserName = UserName,
+        Domain = Domain,
+        Password = Password,
+        Note = Note,
+        LoopbackAddress = LoopbackAddress,
+        SavePasswordToCredentialStore = SavePasswordToCredentialStore,
+        CardColor = CardColor,
+        Proxy = Proxy.Clone(),
+        Options = Options.Clone(),
+        UseGlobalProxy = UseGlobalProxy,
+        GlobalProxyId = GlobalProxyId
+    };
+
+    /// <summary>用快照覆盖自身的可编辑字段（Id 与回环地址保持当前值），供「取消」丢弃未保存的修改。</summary>
+    public void RestoreFrom(ConnectionProfile snapshot)
+    {
+        if (ReferenceEquals(this, snapshot))
+        {
+            return;
+        }
+
+        Name = snapshot.Name;
+        Host = snapshot.Host;
+        Port = snapshot.Port;
+        UserName = snapshot.UserName;
+        Domain = snapshot.Domain;
+        Password = snapshot.Password;
+        Note = snapshot.Note;
+        LoopbackAddress = snapshot.LoopbackAddress;
+        SavePasswordToCredentialStore = snapshot.SavePasswordToCredentialStore;
+        CardColor = snapshot.CardColor;
+        Proxy = snapshot.Proxy.Clone();
+        Options = snapshot.Options.Clone();
+        UseGlobalProxy = snapshot.UseGlobalProxy;
+        GlobalProxyId = snapshot.GlobalProxyId;
+    }
+
     public ConnectionProfile CloneAsNew(string newName)
     {
         var copy = new ConnectionProfile

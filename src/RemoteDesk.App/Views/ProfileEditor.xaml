@@ -92,17 +92,22 @@
     </UserControl.Resources>
 
     <Grid IsEnabled="{Binding HasSelection}">
-        <TabControl>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TabControl Grid.Row="0">
 
             <!-- ===== 目标（代理已合并进来，不再单独占一个标签页） ===== -->
             <TabItem Header="目标">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
-                        <TextBlock Text="连接名称" Style="{StaticResource FieldLabel}" />
+                        <TextBlock Text="连接名称" Style="{StaticResource FieldLabel}" Margin="9,0,0,4" />
                         <TextBox Width="440" HorizontalAlignment="Left"
                                  Text="{Binding SelectedProfile.Name, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <TextBlock Text="目标主机 / 端口" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <TextBlock Text="目标主机 / 端口" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
                         <Grid Width="440" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -114,7 +119,7 @@
                             <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Port}" />
                         </Grid>
 
-                        <TextBlock Text="用户名 / 密码" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <TextBlock Text="用户名 / 密码" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
                         <Grid Width="440" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -127,7 +132,7 @@
                                          PasswordChanged="OnTargetPasswordChanged" />
                         </Grid>
 
-                        <TextBlock Text="备注" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <TextBlock Text="备注" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
                         <TextBox Width="440" HorizontalAlignment="Left"
                                  Text="{Binding SelectedProfile.Note, UpdateSourceTrigger=PropertyChanged}"
                                  Height="44" AcceptsReturn="True" TextWrapping="Wrap"
@@ -135,9 +140,9 @@
 
                         <!-- ===== 代理 ===== -->
                         <Separator Margin="0,16,0,12" />
-                        <TextBlock Text="代理" FontSize="13" FontWeight="SemiBold" />
+                        <TextBlock Text="代理" FontSize="13" FontWeight="SemiBold" Margin="9,0,0,0" />
 
-                        <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
+                        <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" Margin="9,8,0,4" />
                         <ComboBox x:Name="ProxySourceBox" Width="440" HorizontalAlignment="Left"
                                   SelectionChanged="OnProxySourceChanged" />
 
@@ -156,7 +161,7 @@
                         </Border>
 
                         <StackPanel x:Name="CustomProxyPanel" Margin="0,10,0,0">
-                            <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
+                            <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" Margin="9,0,0,4" />
                             <ComboBox Width="440" HorizontalAlignment="Left"
                                       ItemsSource="{Binding ProxyTypeOptions}"
                                       DisplayMemberPath="Label"
@@ -165,7 +170,7 @@
 
                             <Grid IsEnabled="{Binding SelectedProfile.Proxy.IsProxyEnabled}" Margin="0,10,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="代理服务器 / 端口" Style="{StaticResource FieldLabel}" />
+                                    <TextBlock Text="代理服务器 / 端口" Style="{StaticResource FieldLabel}" Margin="9,0,0,4" />
                                     <Grid Width="440" HorizontalAlignment="Left">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -178,7 +183,7 @@
                                     </Grid>
 
                                     <TextBlock Text="代理账号 / 密码" Style="{StaticResource FieldLabel}"
-                                               Margin="0,10,0,4" />
+                                               Margin="9,10,0,4" />
                                     <Grid Width="440" HorizontalAlignment="Left">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -201,7 +206,7 @@
             <TabItem Header="显示">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
-                        <TextBlock Text="远程桌面分辨率" Style="{StaticResource FieldLabel}" />
+                        <TextBlock Text="远程桌面分辨率" Style="{StaticResource FieldLabel}" Margin="9,0,0,4" />
                         <Grid Width="220" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -216,7 +221,7 @@
                         <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
                                    Text="勾选下面的「动态分辨率」时，远端分辨率自动跟随标签页尺寸，窗口怎么缩放都不会变形，这里的宽高只作为控件尚未布局时的兜底值；不勾选则用这里填的固定分辨率，画面会按比例拉伸以适应窗口。" />
 
-                        <TextBlock Text="颜色深度" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                        <TextBlock Text="颜色深度" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
                         <ComboBox Width="440" HorizontalAlignment="Left"
                                   ItemsSource="{Binding ColorDepthOptions}"
                                   DisplayMemberPath="Label"
@@ -232,7 +237,7 @@
                         </StackPanel>
 
                         <TextBlock Text="显示器编号（多显示器时生效，如 0,1；留空为全部）"
-                                   Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
+                                   Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
                         <TextBox Width="120" HorizontalAlignment="Left" IsEnabled="False"
                                  Text="{Binding SelectedProfile.Options.SelectedMonitors, UpdateSourceTrigger=PropertyChanged}" />
                     </StackPanel>
@@ -243,7 +248,7 @@
             <TabItem Header="重定向">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
-                        <TextBlock Text="设备与资源" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="设备与资源" Style="{StaticResource SectionTitle}" Margin="9,0,0,8" />
                         <CheckBox Content="剪贴板" IsChecked="{Binding SelectedProfile.Options.RedirectClipboard}" />
                         <CheckBox Content="打印机" IsChecked="{Binding SelectedProfile.Options.RedirectPrinters}" />
                         <CheckBox Content="智能卡" IsChecked="{Binding SelectedProfile.Options.RedirectSmartCards}" />
@@ -252,12 +257,12 @@
                         <CheckBox Content="本地驱动器" IsChecked="{Binding SelectedProfile.Options.RedirectDrives}" />
 
                         <TextBlock Text="要重定向的盘符（如 C,D；留空为全部）"
-                                   Style="{StaticResource FieldLabel}" Margin="20,4,0,4" />
+                                   Style="{StaticResource FieldLabel}" Margin="29,4,0,4" />
                         <TextBox Width="420" HorizontalAlignment="Left" Margin="20,0,0,0"
                                  IsEnabled="{Binding SelectedProfile.Options.RedirectDrives}"
                                  Text="{Binding SelectedProfile.Options.DriveList, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <TextBlock Text="音频" Style="{StaticResource SectionTitle}" Margin="0,16,0,8" />
+                        <TextBlock Text="音频" Style="{StaticResource SectionTitle}" Margin="9,16,0,8" />
                         <ComboBox Width="440" HorizontalAlignment="Left"
                                   ItemsSource="{Binding AudioOptions}"
                                   DisplayMemberPath="Label"
@@ -273,7 +278,7 @@
             <TabItem Header="高级">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
-                        <TextBlock Text="安全" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="安全" Style="{StaticResource SectionTitle}" Margin="9,0,0,8" />
                         <CheckBox Content="忽略服务器证书不匹配（经隧道连接时建议开启）"
                                   IsChecked="{Binding SelectedProfile.Options.IgnoreServerCertificate}" />
                         <TextBlock Style="{StaticResource Hint}" Margin="20,0,0,8"
@@ -290,14 +295,14 @@
                                   IsChecked="{Binding SelectedProfile.Options.AutoReconnect}" />
 
                         <TextBlock Text="连接类型（影响压缩与体验策略）"
-                                   Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
+                                   Style="{StaticResource FieldLabel}" Margin="9,12,0,4" />
                         <ComboBox Width="440" HorizontalAlignment="Left"
                                   ItemsSource="{Binding ConnectionTypeOptions}"
                                   DisplayMemberPath="Label"
                                   SelectedValuePath="Value"
                                   SelectedValue="{Binding SelectedProfile.Options.ConnectionType}" />
 
-                        <TextBlock Text="桌面体验" Style="{StaticResource SectionTitle}" Margin="0,16,0,8" />
+                        <TextBlock Text="桌面体验" Style="{StaticResource SectionTitle}" Margin="9,16,0,8" />
                         <CheckBox Content="桌面背景" IsChecked="{Binding SelectedProfile.Options.Wallpaper}" />
                         <CheckBox Content="字体平滑（ClearType）" IsChecked="{Binding SelectedProfile.Options.FontSmoothing}" />
                         <CheckBox Content="桌面组合" IsChecked="{Binding SelectedProfile.Options.DesktopComposition}" />
@@ -306,7 +311,7 @@
                         <CheckBox Content="视觉样式（主题）" IsChecked="{Binding SelectedProfile.Options.Themes}" />
 
                         <TextBlock Text="RemoteApp（留空为完整桌面）"
-                                   Style="{StaticResource SectionTitle}" Margin="0,16,0,8" />
+                                   Style="{StaticResource SectionTitle}" Margin="9,16,0,8" />
                         <TextBox Width="440" HorizontalAlignment="Left"
                                  Text="{Binding SelectedProfile.Options.AlternateShell, UpdateSourceTrigger=PropertyChanged}"
                                  ToolTip="例如 notepad.exe 或 C:\Tools\app.exe" />
@@ -325,5 +330,19 @@
             </TabItem>
 
         </TabControl>
+
+        <!-- 底部操作条：保存落盘并关页；取消丢掉本次改动并关页 -->
+        <Border Grid.Row="1" Background="{StaticResource CardBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0"
+                Padding="14,8">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                <Button Content="取消" MinWidth="76" Padding="16,5"
+                        Style="{StaticResource SecondaryButton}"
+                        Click="OnCancelClick" />
+                <Button Content="保存" MinWidth="76" Padding="16,5" Margin="8,0,0,0"
+                        Style="{StaticResource PrimaryButton}"
+                        Click="OnSaveClick" />
+            </StackPanel>
+        </Border>
     </Grid>
 </UserControl>
