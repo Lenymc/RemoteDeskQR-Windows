@@ -61,8 +61,9 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="5">
+                            <!-- 不要再给 PART_ContentHost 加 Margin=Padding：TextBoxView 自己
+                                 已按 Padding 内缩，再加一次就是双份内边距，文字会比下拉框右移 8px。 -->
                             <ScrollViewer x:Name="PART_ContentHost"
-                                          Margin="{TemplateBinding Padding}"
                                           VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -95,8 +96,8 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="5">
+                            <!-- 同 TextBox：Padding 由控件内部自己处理，这里不能再加一份 -->
                             <ScrollViewer x:Name="PART_ContentHost"
-                                          Margin="{TemplateBinding Padding}"
                                           VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -150,8 +151,11 @@
                                 </ToggleButton.Template>
                             </ToggleButton>
 
-                            <!-- 选中项文字：外层 1px 占位与 Bd 边框对齐，Margin 就是 Padding，和 TextBox 完全一致 -->
-                            <Border BorderThickness="{TemplateBinding BorderThickness}"
+                            <!-- 选中项文字：与 TextBox 的文字落在同一列。
+                                 TextBoxView 自己的文字起点比 Padding 再多 2px、纵向也多 2px，
+                                 而 ComboBox 没有这层，所以这里补 2px 左边、上下各 1px，
+                                 让两种控件的文字左边界与整体高度都严格一致。 -->
+                            <Border BorderThickness="2,1,0,1"
                                     Background="Transparent" IsHitTestVisible="False">
                                 <ContentPresenter x:Name="ContentSite"
                                                   IsHitTestVisible="False"
@@ -498,7 +502,7 @@
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
                                 CornerRadius="5">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                            <ScrollViewer x:Name="PART_ContentHost"
                                           VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>

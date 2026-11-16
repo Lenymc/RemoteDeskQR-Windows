@@ -334,14 +334,16 @@
         <!-- 底部操作条：保存落盘并关页；取消丢掉本次改动并关页 -->
         <Border Grid.Row="1" Background="{StaticResource CardBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0"
-                Padding="14,8">
+                Padding="14,5">
             <!-- 按钮组落在表单宽度（440）的正中：外层宽度与输入框一致 -->
             <Grid Width="440" HorizontalAlignment="Left">
+                <!-- 高度 25 与侧栏底部「新建 / 复制 / 删除」那颗 DarkToolButton 等高，
+                     上下内边距也取 5，让两条底栏的按钮在同一水平线上 -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <Button Content="取消" MinWidth="76" Padding="16,5"
+                    <Button Content="取消" MinWidth="76" Height="25" Padding="16,0"
                             Style="{StaticResource SecondaryButton}"
                             Click="OnCancelClick" />
-                    <Button Content="保存" MinWidth="76" Padding="16,5" Margin="8,0,0,0"
+                    <Button Content="保存" MinWidth="76" Height="25" Padding="16,0" Margin="8,0,0,0"
                             Style="{StaticResource PrimaryButton}"
                             Click="OnSaveClick" />
                 </StackPanel>
