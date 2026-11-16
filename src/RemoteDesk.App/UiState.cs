@@ -49,6 +49,24 @@ internal sealed class UiState
     /// <summary>悬停多久弹出功能面板（毫秒，0 = 关闭悬停弹出，上限 10000）。</summary>
     public int BubbleHoverDelayMs { get; set; } = 1500;
 
+    /// <summary>
+    /// 屏幕键盘高度（DIP）。默认 262 ≈ Android 版的 244dp（桌面窗口更宽，留一点余量给键面）。
+    /// 拖动键盘顶部把手改高度，松手即落盘。
+    /// </summary>
+    public double KeyboardHeight { get; set; } = 262;
+
+    /// <summary>
+    /// 屏幕键盘宽度（DIP）。0 = 铺满远程画面宽度（默认），也是「不超过画面宽度」的保证。
+    /// 拖键盘左右边缘改宽度，松手即落盘；画面变小的时候读取会再夹回画面宽度。
+    /// </summary>
+    public double KeyboardWidth { get; set; }
+
+    /// <summary>键盘左上角相对远程画面的偏移（DIP）。null = 没动过，按「水平居中 + 贴底」摆放。</summary>
+    public double? KeyboardLeft { get; set; }
+
+    /// <summary>同上，竖直方向。</summary>
+    public double? KeyboardTop { get; set; }
+
     /// <summary>每颗气泡记住自己的竖直位置（key = 主机 Id，value = 高度比例）。
     /// 多颗气泡互相独立，拖哪颗只有哪颗动。没有记录的用 BubbleTopRatio 兜底。</summary>
     public Dictionary<string, double> BubbleTopRatios { get; set; } = new();
@@ -132,6 +150,8 @@ internal sealed class UiState
 
             // 手改过界的值收敛一下，避免计时器拿到负数或超大数
             state.BubbleHoverDelayMs = Math.Clamp(state.BubbleHoverDelayMs, 0, 10000);
+            state.KeyboardHeight = Math.Clamp(state.KeyboardHeight, 220, 900);
+            state.KeyboardWidth = Math.Clamp(state.KeyboardWidth, 0, 8000);
 
             // 旧版 ui.json 存的是「不透明度 alpha」(0.1~1.0)，新版统一存「透明程度」(0~0.9)。
             // 反转后视觉观感保持不变（0.5 尤其对称）。

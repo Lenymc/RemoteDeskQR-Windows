@@ -1,0 +1,37 @@
+<Window x:Class="RemoteDesk.App.Views.KeyboardWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:RemoteDesk.App.Views"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False"
+        WindowStartupLocation="Manual"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display">
+
+    <!-- 悬浮版屏幕键盘：必须是独立顶层窗口，不能画在主窗口里。
+         主窗口的会话画面由 WindowsFormsHost 承载，那是原生子窗口，永远盖在 WPF 内容之上
+         （空域问题），任何 WPF 覆盖层都会被完全遮住。
+         作为主窗口的 owned window 时，它天然显示在主窗口之上，且随主窗口一起被其它程序遮挡，
+         所以这里不设 Topmost——那个会让键盘压到别人的窗口上。
+         尺寸与位置由代码用物理像素 SetWindowPos 定位（见 SyncBounds）。 -->
+
+    <Grid>
+        <local:OnScreenKeyboard x:Name="Keyboard"
+                                VerticalAlignment="Bottom" HorizontalAlignment="Stretch" />
+
+        <!-- 左右两侧的宽度拖动抓手：压在最上层、只占键盘左右各 7px 的留白，
+             不会盖到按键。键盘本身是圆角描边的，这条窄带正好落在描边内侧。 -->
+        <Border x:Name="LeftGrip" Width="7" HorizontalAlignment="Left" Background="Transparent"
+                Cursor="SizeWE" ToolTip="左右拖动调整键盘宽度"
+                MouseLeftButtonDown="OnWidthGripDown"
+                MouseMove="OnWidthGripMove"
+                MouseLeftButtonUp="OnWidthGripUp"
+                MouseLeave="OnWidthGripUp" />
+        <Border x:Name="RightGrip" Width="7" HorizontalAlignment="Right" Background="Transparent"
+                Cursor="SizeWE" ToolTip="左右拖动调整键盘宽度"
+                MouseLeftButtonDown="OnWidthGripDown"
+                MouseMove="OnWidthGripMove"
+                MouseLeftButtonUp="OnWidthGripUp"
+                MouseLeave="OnWidthGripUp" />
+    </Grid>
+</Window>

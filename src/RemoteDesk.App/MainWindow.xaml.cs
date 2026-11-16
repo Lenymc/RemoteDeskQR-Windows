@@ -753,6 +753,7 @@ public partial class MainWindow : Window
 
         ApplyChrome();
         TrackSessionAvailability();
+        SyncKeyboardWindow();
     }
 
     private void ExitFullscreen()
@@ -771,6 +772,21 @@ public partial class MainWindow : Window
 
         ApplyChrome();
         TrackSessionAvailability();
+        SyncKeyboardWindow();
+    }
+
+    /// <summary>
+    /// 全屏进出后让悬浮键盘重新贴边。窗口状态的改动要等这一轮布局落定，
+    /// 所以推到下一帧再量客户区矩形。
+    /// </summary>
+    private void SyncKeyboardWindow()
+    {
+        if (_keyboardWindow is not { } window)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(window.SyncBounds));
     }
 
     /// <summary>按当前模式显示/隐藏侧栏、状态栏、标签栏。</summary>
@@ -993,47 +1009,154 @@ public partial class MainWindow : Window
 
     private bool _screenKeyboardVisible;
 
+    /// <summary>悬浮屏幕键盘的宿主窗口，首次展开时创建。</summary>
+    private KeyboardWindow? _keyboardWindow;
+
     /// <summary>
-    /// Android 版气泡里的「打开/关闭虚拟键盘」在 Windows 上映射到系统屏幕键盘 osk.exe。
-    /// 只记录状态、不跟踪进程：osk 由用户手动关闭时不会把状态卡死，再点一次仍是切换。
+    /// 气泡里的「打开/关闭虚拟键盘」：展开悬浮在画面上的屏幕键盘（移植自 Android 版）。
+    ///
+    /// 不再拉起系统 osk.exe：那是独立窗口，点它会把焦点从内嵌控件抢走，
+    /// 按键也不会进到远端会话里；自带键盘直接把扫描码注入会话，与焦点无关。
     /// </summary>
+    private void OnToggleKeyboardClick(object sender, RoutedEventArgs e)
+        => ToggleScreenKeyboard(!_screenKeyboardVisible);
+
     private void ToggleScreenKeyboard(bool visible)
     {
-        _screenKeyboardVisible = visible;
-
-        foreach (var bubble in _bubbles.Values)
+        if (visible && !EnsureSessionForKeyboard())
         {
-            bubble.SetKeyboardVisible(visible);
+            HideScreenKeyboard();
+            FlashStatus("没有打开的会话，屏幕键盘无处可用", false, null);
+            return;
         }
 
         if (!visible)
         {
-            foreach (var p in Process.GetProcessesByName("osk"))
-            {
-                try { p.CloseMainWindow(); }
-                catch (Exception) { /* osk 不归我们管，关不掉就算了 */ }
-            }
-
-            FlashStatus("系统屏幕键盘已关闭", true, null);
+            HideScreenKeyboard();
+            FlashStatus("屏幕键盘已收起", true, null);
             return;
         }
 
-        try
-        {
-            // UseShellExecute=true 才会走 Shell 关联，32 位进程里也不会被 WOW64 重定向挡住
-            Process.Start(new ProcessStartInfo("osk.exe") { UseShellExecute = true });
-            FlashStatus("已打开系统屏幕键盘", true, null);
-        }
-        catch (Exception ex)
-        {
-            _screenKeyboardVisible = false;
-            foreach (var bubble in _bubbles.Values)
-            {
-                bubble.SetKeyboardVisible(false);
-            }
+        _screenKeyboardVisible = true;
+        KeyboardButton.Content = "收起键盘";
 
-            FlashStatus($"无法打开系统屏幕键盘：{ex.Message}", false, null);
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetKeyboardVisible(true);
         }
+
+        EnsureKeyboardWindow().ShowKeyboard();
+        FlashStatus("屏幕键盘已展开（顶部把手可移动，左右边缘可调宽，中间细条可调高）", true, null);
+    }
+
+    /// <summary>收起键盘，不弹状态提示（切页 / 关会话时用）。</summary>
+    private void HideScreenKeyboard()
+    {
+        _screenKeyboardVisible = false;
+
+        if (KeyboardButton is not null)
+        {
+            KeyboardButton.Content = "键盘";
+        }
+
+        _keyboardWindow?.HideKeyboard();
+
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetKeyboardVisible(false);
+        }
+    }
+
+    /// <summary>键盘只服务「当前正在显示的那个会话」，没有就把第一个会话切过来。</summary>
+    private bool EnsureSessionForKeyboard()
+    {
+        if (TryGetActiveSession(out _))
+        {
+            return true;
+        }
+
+        if (_sessionViews.Keys.FirstOrDefault() is { } profile)
+        {
+            Activate(profile);
+            return TryGetActiveSession(out _);
+        }
+
+        return false;
+    }
+
+    private bool TryGetActiveSession(out EmbeddedSession session)
+    {
+        session = null!;
+
+        if (_activeKey is not ConnectionProfile profile
+            || !_sessionViews.TryGetValue(profile, out var view)
+            || view.Session is not { } current)
+        {
+            return false;
+        }
+
+        session = current;
+        return true;
+    }
+
+    /// <summary>懒创建悬浮键盘窗口并接线：按键注入当前会话，高度变化写进 ui.json。</summary>
+    private KeyboardWindow EnsureKeyboardWindow()
+    {
+        if (_keyboardWindow is { } existing)
+        {
+            return existing;
+        }
+
+        var window = new KeyboardWindow();
+        window.AttachTo(this);
+        window.HeightValue = _uiState.KeyboardHeight;
+        window.WidthValue = _uiState.KeyboardWidth;
+        window.LeftValue = _uiState.KeyboardLeft;
+        window.TopValue = _uiState.KeyboardTop;
+
+        window.Tapped = (scan, extended) => SendKeyboardKey(scan, extended, null);
+        window.Held = (scan, extended, down) => SendKeyboardKey(scan, extended, down);
+        window.HeightChanged += (_, _) =>
+        {
+            _uiState.KeyboardHeight = window.HeightValue;
+            _uiState.Save();
+        };
+
+        // 拖过宽度或位置：记下来，下次启动还在原地
+        window.LayoutChanged += (_, _) =>
+        {
+            _uiState.KeyboardWidth = window.WidthValue;
+            _uiState.KeyboardLeft = window.LeftValue;
+            _uiState.KeyboardTop = window.TopValue;
+            _uiState.Save();
+        };
+
+        _keyboardWindow = window;
+        return window;
+    }
+
+    /// <summary>
+    /// 把屏幕键盘的扫描码注入当前会话。<paramref name="down"/> 为 null 表示点按（按下+抬起一次发完）。
+    /// 注入后把焦点还给内嵌控件，否则本机实体键盘会失效。
+    /// </summary>
+    private void SendKeyboardKey(int scan, bool extended, bool? down)
+    {
+        if (!TryGetActiveSession(out var session))
+        {
+            FlashStatus("当前没有可接收按键的会话", false, null);
+            return;
+        }
+
+        if (down is { } isDown)
+        {
+            RdpScancodeSender.SendHold(session.Host.Ocx, session.Host, scan, extended, isDown);
+        }
+        else
+        {
+            RdpScancodeSender.SendTap(session.Host.Ocx, session.Host, scan, extended);
+        }
+
+        session.Host.Focus();
     }
 
     /// <summary>气泡「会话」二级菜单：重新连接 / 断开 / 复制隧道地址。</summary>
@@ -2448,6 +2571,13 @@ public partial class MainWindow : Window
             view.Visibility = Equals(profile, key) ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        // 键盘只服务画面上那个会话：切到主页 / 设置页时它已经没有接收方，收起来
+        // （切到另一个会话则保留，接着对新的当前会话发按键）
+        if (key is not ConnectionProfile && _screenKeyboardVisible)
+        {
+            HideScreenKeyboard();
+        }
+
         UpdateShellState();
     }
 
@@ -3156,6 +3286,12 @@ public partial class MainWindow : Window
         // 关掉最后一个会话后，最大化/全屏就没有意义了：按可用性重新判定，
         // 如果还停在这两种布局里，15 秒后会自动退回普通布局。
         TrackSessionAvailability();
+
+        // 键盘跟着会话走：一个都不剩就一起收起来
+        if (_sessionViews.Count == 0)
+        {
+            HideScreenKeyboard();
+        }
 
         // 用户主动断开（不是重连前的正常拆除）：立刻退出全屏/最大化。
         // 全屏时侧栏、标签栏、状态栏全是隐藏的，等 15 秒的兜底计时器到点，

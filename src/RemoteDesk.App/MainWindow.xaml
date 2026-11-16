@@ -242,6 +242,10 @@
 
                 <!-- 会话操作 + 配置目录 -->
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="KeyboardButton" Content="键盘"
+                            Style="{StaticResource SecondaryButton}" Click="OnToggleKeyboardClick"
+                            Padding="10,3" FontSize="12" Margin="0,0,6,0"
+                            ToolTip="展开 / 收起屏幕键盘（移植自 Android 版的六行紧凑键盘，可拖顶部细条调高度）" />
                     <Button x:Name="ReconnectButton" Content="重新连接"
                             Style="{StaticResource SecondaryButton}" Click="OnReconnectClick"
                             IsEnabled="False" Padding="10,3" FontSize="12" Margin="0,0,6,0" />

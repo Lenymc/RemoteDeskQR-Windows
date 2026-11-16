@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -105,6 +106,12 @@ public partial class FullscreenBubble : Window
         (ToolKind.Session, "会话", "M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 M12,7 L12,12 L16,14"),
     };
 
+    /// <summary>
+    /// 会话中不可用的工具。缩放已经改成建链期生效（desktopScaleFactor 在建连协商时下发），
+    /// 进会话以后再点这些档位不会改变远端画面，所以整项置灰、不响应鼠标。
+    /// </summary>
+    private static readonly HashSet<ToolKind> DisabledTools = new() { ToolKind.View };
+
     /// <summary>透明度档位（透明程度 %）：0% 完全不透明，90% 最透明，始终留 10% 底色。</summary>
     private static readonly int[] OpacitySteps = { 0, 20, 40, 60, 80, 90 };
 
@@ -141,6 +148,9 @@ public partial class FullscreenBubble : Window
         InitializeComponent();
         PanelHost.Closed += (_, _) => _panelClosedAt = Environment.TickCount64;
         BuildToolbar();
+
+        // 置灰项收不到 MouseEnter，靠工具栏的移动补一次「收掉上一项高亮」
+        ToolbarItems.MouseMove += OnToolbarMouseMove;
     }
 
     /// <summary>测一次延迟，返回毫秒；拿不到返回 null（没连会话、探测失败）。只在面板打开时用。</summary>
@@ -913,10 +923,101 @@ public partial class FullscreenBubble : Window
                 Style = (Style)FindResource("MenuTool"),
                 Content = row,
             };
+
+            // 置灰项：图标与文字都调淡，且完全不响应鼠标（连同悬停展开一起失效）
+            if (DisabledTools.Contains(Tools[i].Kind))
+            {
+                var dim = new SolidColorBrush(Color.FromRgb(0xB6, 0xBC, 0xC6));
+                icon.Stroke = dim;
+                label.Foreground = dim;
+                button.IsEnabled = false;
+                button.Cursor = Cursors.Arrow;
+                button.ToolTip = "远端缩放在连接时按主机配置下发，进入会话后不能再调整";
+                ToolTipService.SetShowOnDisabled(button, true);
+            }
+
             button.Click += (_, _) => OnToolClick(index);
+            button.MouseEnter += (_, _) => OnToolHover(index);
             _toolButtons.Add(button);
             ToolbarItems.Children.Add(button);
         }
+    }
+
+    /// <summary>
+    /// 鼠标划过一级图标就展开它的二级选项，不必先点一下。
+    /// 键盘是「开 / 关」开关，没有二级列表；置灰项直接跳过。
+    /// </summary>
+    private void OnToolHover(int index)
+    {
+        if (DisabledTools.Contains(Tools[index].Kind))
+        {
+            return;
+        }
+
+        // 键盘没有二级列表，划过它时要把上一项的选中底色和列表一起收掉，
+        // 否则鼠标停在键盘上，上一项的底色会一直赖着——看着像两项同时被选中。
+        if (Tools[index].Kind == ToolKind.Keyboard)
+        {
+            CollapseSubmenuIfAny();
+            return;
+        }
+
+        // 已经展开的就是它，不重复重建列表，避免鼠标在图标上抖动时闪
+        if (_activeTool == index && SubmenuRoot.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        OpenSubmenu(index);
+    }
+
+    /// <summary>
+    /// 置灰项（<c>IsEnabled=false</c>）收不到 MouseEnter，鼠标划过它并不会触发展开，
+    /// 但上一项的选中底色同样该收掉。这里靠工具栏上的 MouseMove 补上这一段。
+    /// </summary>
+    private void OnToolbarMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_activeTool < 0 || e.OriginalSource is not DependencyObject source)
+        {
+            return;
+        }
+
+        var button = FindButtonAncestor(source);
+        var index = button is null ? -1 : _toolButtons.IndexOf(button);
+        if (index < 0 || index == _activeTool)
+        {
+            return;
+        }
+
+        if (DisabledTools.Contains(Tools[index].Kind) || Tools[index].Kind == ToolKind.Keyboard)
+        {
+            CollapseSubmenuIfAny();
+        }
+    }
+
+    private void CollapseSubmenuIfAny()
+    {
+        if (_activeTool >= 0)
+        {
+            ResetSubmenu();
+        }
+    }
+
+    private static Button? FindButtonAncestor(DependencyObject? node)
+    {
+        while (node is not null)
+        {
+            if (node is Button button)
+            {
+                return button;
+            }
+
+            node = node is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
+        }
+
+        return null;
     }
 
     /// <summary>「键盘」是单击开关，不展开二级；其余一级项在左侧展开对应选项列表。</summary>

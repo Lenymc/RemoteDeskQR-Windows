@@ -4,8 +4,10 @@
              xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
              FontFamily="Microsoft YaHei UI, Segoe UI">
 
-    <!-- 会话页只剩桌面区：连接状态与「重新连接 / 断开」已并入主窗口底部状态栏，
-         不再占用画面上方的垂直空间。 -->
+    <!-- 会话页只有桌面区：连接状态与「重新连接 / 断开」已并入主窗口底部状态栏，
+         不再占用画面上方的垂直空间。
+         屏幕键盘也不在这里——它是独立的悬浮窗口（KeyboardWindow）浮在画面上，
+         因为 WindowsFormsHost 是原生窗口，页内任何覆盖层都会被它整个盖住。 -->
     <Grid Background="#0F1115">
         <wfi:WindowsFormsHost x:Name="FormsHost" Visibility="Collapsed" />
 
