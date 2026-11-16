@@ -94,7 +94,7 @@
     <Grid IsEnabled="{Binding HasSelection}">
         <TabControl>
 
-            <!-- ===== 目标 ===== -->
+            <!-- ===== 目标（代理已合并进来，不再单独占一个标签页） ===== -->
             <TabItem Header="目标">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
@@ -113,8 +113,6 @@
                                      Text="{Binding SelectedProfile.Host, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Port}" />
                         </Grid>
-                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                   Text="填内网 IP 或域名。域名不需要本机能解析 —— 代理类型为 SOCKS5 / SOCKS4 且勾选「由代理解析域名」时，解析交给代理完成。" />
 
                         <TextBlock Text="用户名 / 密码" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
                         <Grid Width="440" HorizontalAlignment="Left">
@@ -128,51 +126,20 @@
                             <PasswordBox Grid.Column="2" x:Name="TargetPasswordBox"
                                          PasswordChanged="OnTargetPasswordChanged" />
                         </Grid>
-                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                   Text="域账户直接写「域短名\用户名」（如 CORP\username）；工作组机器只填用户名。" />
-                        <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                   Margin="0,2,0,0"
-                                   Text="密码以 Windows DPAPI 加密随配置保存，内嵌模式下直接交给 RDP 引擎 —— 不写 .rdp 文件、不进命令行，也不产生系统凭据条目。" />
-
-                        <CheckBox Content="同时写入 Windows 凭据管理器（仅「用系统 mstsc 打开」时需要）"
-                                  Margin="0,10,0,0"
-                                  IsChecked="{Binding SelectedProfile.SavePasswordToCredentialStore}" />
-
-                        <Grid HorizontalAlignment="Left" Margin="20,3,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" FontSize="11" VerticalAlignment="Center"
-                                       Foreground="{StaticResource SubTextBrush}">
-                                <Run Text="凭据条目：" />
-                                <Run Text="{Binding SelectedProfile.CredentialTarget, Mode=OneWay}" />
-                            </TextBlock>
-                            <Button Grid.Column="1" Content="清除已保存的凭据" Margin="14,0,0,0" Padding="2,2"
-                                    Style="{StaticResource LinkButton}"
-                                    Click="OnClearCredentialClick" />
-                        </Grid>
 
                         <TextBlock Text="备注" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
                         <TextBox Width="440" HorizontalAlignment="Left"
                                  Text="{Binding SelectedProfile.Note, UpdateSourceTrigger=PropertyChanged}"
                                  Height="44" AcceptsReturn="True" TextWrapping="Wrap"
                                  VerticalContentAlignment="Top" />
-                    </StackPanel>
-                </ScrollViewer>
-            </TabItem>
 
-            <!-- ===== 代理 ===== -->
-            <TabItem Header="代理">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="14,10,16,16">
-                        <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" />
+                        <!-- ===== 代理 ===== -->
+                        <Separator Margin="0,16,0,12" />
+                        <TextBlock Text="代理" FontSize="13" FontWeight="SemiBold" />
+
+                        <TextBlock Text="代理来源" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
                         <ComboBox x:Name="ProxySourceBox" Width="440" HorizontalAlignment="Left"
                                   SelectionChanged="OnProxySourceChanged" />
-                        <TextBlock x:Name="GlobalProxyHint" Style="{StaticResource Hint}"
-                                   MaxWidth="440" HorizontalAlignment="Left" Margin="0,6,0,0"
-                                   Text="连接、测连通、系统 mstsc 打开都走下面这份全局代理；要改配置请到顶栏「全局设置」。"
-                                   Visibility="Collapsed" />
 
                         <!-- 主机走全局代理时：只读展示全局代理配置，改要去「全局设置」 -->
                         <Border x:Name="GlobalProxyPanel" Background="#F7F9FC"
@@ -196,50 +163,36 @@
                                       SelectedValuePath="Value"
                                       SelectedValue="{Binding SelectedProfile.Proxy.Type, Mode=TwoWay}" />
 
-                        <Grid IsEnabled="{Binding SelectedProfile.Proxy.IsProxyEnabled}" Margin="0,10,0,0">
-                            <StackPanel>
-                                <TextBlock Text="代理服务器 / 端口" Style="{StaticResource FieldLabel}" />
-                                <Grid Width="440" HorizontalAlignment="Left">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="8" />
-                                        <ColumnDefinition Width="84" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0"
-                                             Text="{Binding SelectedProfile.Proxy.Host, UpdateSourceTrigger=PropertyChanged}" />
-                                    <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Proxy.Port}" />
-                                </Grid>
+                            <Grid IsEnabled="{Binding SelectedProfile.Proxy.IsProxyEnabled}" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="代理服务器 / 端口" Style="{StaticResource FieldLabel}" />
+                                    <Grid Width="440" HorizontalAlignment="Left">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="84" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0"
+                                                 Text="{Binding SelectedProfile.Proxy.Host, UpdateSourceTrigger=PropertyChanged}" />
+                                        <TextBox Grid.Column="2" Text="{Binding SelectedProfile.Proxy.Port}" />
+                                    </Grid>
 
-                                <TextBlock Text="代理账号 / 密码" Style="{StaticResource FieldLabel}"
-                                           Margin="0,10,0,4" />
-                                <Grid Width="440" HorizontalAlignment="Left">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="8" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0"
-                                             Text="{Binding SelectedProfile.Proxy.UserName, UpdateSourceTrigger=PropertyChanged}" />
-                                    <PasswordBox Grid.Column="2" x:Name="ProxyPasswordBox"
-                                                 PasswordChanged="OnProxyPasswordChanged" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource Hint}" MaxWidth="440" HorizontalAlignment="Left"
-                                           Text="HTTP 代理仅支持 Basic 认证（绝大多数正向代理都支持）；若代理是 NTLM/Negotiate，需要先在代理侧放开或改用 SOCKS。SOCKS4 只有 USERID，没有密码字段。代理一律由代理服务器解析目标域名。" />
-                            </StackPanel>
-                        </Grid>
+                                    <TextBlock Text="代理账号 / 密码" Style="{StaticResource FieldLabel}"
+                                               Margin="0,10,0,4" />
+                                    <Grid Width="440" HorizontalAlignment="Left">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0"
+                                                 Text="{Binding SelectedProfile.Proxy.UserName, UpdateSourceTrigger=PropertyChanged}" />
+                                        <PasswordBox Grid.Column="2" x:Name="ProxyPasswordBox"
+                                                     PasswordChanged="OnProxyPasswordChanged" />
+                                    </Grid>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
-
-                        <Border Background="#F7F9FC" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,14,0,0"
-                                Width="440" HorizontalAlignment="Left">
-                            <StackPanel>
-                                <TextBlock Text="工作原理" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" />
-                                <TextBlock Style="{StaticResource Hint}" Margin="0"
-                                           Text="程序在 127.0.0.x 上起一个临时 TCP 隧道，把本地端口经代理转发到目标的 3389；然后由 Windows 自带的 RDP 引擎（mstscax.dll，与 mstsc 同一套）连这个本地端口，画面直接画在右侧标签页里。RDP 协议本身不受影响，多显示器、剪贴板、驱动器、打印机、音频等行为与系统远程桌面一致。" />
-                                <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
-                                           Text="代价：RDP 的 UDP 传输层（UDP 3389）无法穿过代理，会自动回退到 TCP，弱网下画面延迟略高。" />
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
