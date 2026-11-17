@@ -222,10 +222,14 @@
         <Border Grid.Row="1" Background="{StaticResource CardBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0"
                 Padding="18,5">
-            <!-- 按钮组落在表单宽度（440）的正中：与主机配置页的「取消 / 保存」同一位置 -->
+            <!-- 按钮组落在表单宽度（440）的正中，三颗等间距（8px）、等高（25px） -->
             <Grid Width="440" HorizontalAlignment="Left">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <Button Content="取消" MinWidth="76" Height="25" Padding="16,0"
+                    <Button Content="恢复默认" Width="76" Height="25" Padding="8,0"
+                            Style="{StaticResource SecondaryButton}"
+                            Click="OnResetDefaultsClick"
+                            ToolTip="把三条全局快捷键恢复成默认组合" />
+                    <Button Content="取消" MinWidth="76" Height="25" Padding="16,0" Margin="8,0,0,0"
                             Style="{StaticResource SecondaryButton}"
                             Click="OnCancelClick"
                             ToolTip="关闭全局设置回到主页（已即时生效的改动保留）" />
@@ -234,13 +238,6 @@
                             Click="OnSaveClick"
                             ToolTip="落盘并关闭全局设置标签，回到主页" />
                 </StackPanel>
-
-                <!-- 恢复默认放最右，不挤占中间这对按钮的位置 -->
-                <Button Content="恢复默认" MinWidth="76" Height="25" Padding="12,0"
-                        HorizontalAlignment="Right"
-                        Style="{StaticResource SecondaryButton}"
-                        Click="OnResetDefaultsClick"
-                        ToolTip="把三条全局快捷键恢复成默认组合" />
             </Grid>
         </Border>
     </Grid>
