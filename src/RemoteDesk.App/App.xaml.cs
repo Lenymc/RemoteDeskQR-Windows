@@ -1763,6 +1763,13 @@ public partial class App : Application
             var restoreOk = window.StateForTest != WindowState.Minimized;
             report.AppendLine($"RESTORED_BY_HOTKEY={restoreOk}");
 
+            // 1.5) 轮询切换热键：注册上了没有；没有会话时按一下不能崩，也不该动窗口状态
+            report.AppendLine($"CYCLE_REGISTERED={window.CycleHotkeyRegisteredForTest}");
+            window.SimulateHotkeyForTest(window.CycleHotkeyIdForTest);
+            await Task.Delay(300);
+            var cycleSafe = window.StateForTest != WindowState.Minimized;
+            report.AppendLine($"CYCLE_NO_SESSION_SAFE={cycleSafe}");
+
             // 2) 改成自定义组合：注册要成功，并且新组合立刻能用
             var error = window.SetHotkeysForTest("Ctrl+Shift+F9", "Ctrl+Alt+Break");
             report.AppendLine($"CUSTOM_REGISTERED={error is null}");
@@ -1781,21 +1788,28 @@ public partial class App : Application
             window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
             await Task.Delay(900);
 
-            // 3) 全局设置标签页本身：此时两条热键都是真实的组合，截一张看排版
+            // 3) 全局设置标签页本身：此时三条热键都是真实的组合，截一张看排版
             window.OpenSettingsForTest();
             await Task.Delay(800);
             report.AppendLine(
                 $"SHOT_SETTINGS={CaptureScreen(window, Path.ChangeExtension(reportPath, ".settings.png"))}");
+
+            // 再滚到底，把「全局快捷键」区一起拍下来核对排版
+            window.ScrollSettingsToEndForTest();
+            await Task.Delay(500);
+            report.AppendLine(
+                $"SHOT_SETTINGS_BOTTOM={CaptureScreen(window, Path.ChangeExtension(reportPath, ".settings-bottom.png"))}");
             window.CloseSettingsForTest();
 
             // 4) 允许「不要热键」：空串应解析成不注册，而不是回落到默认值
             var disableError = window.SetHotkeysForTest(string.Empty, string.Empty);
             report.AppendLine($"DISABLE_APPLIED={disableError is null}");
             report.AppendLine($"HOTKEY_DISABLED={window.HotkeyStateForTest}");
-            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none";
+            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none;cycle=Ctrl+Alt+Right";
 
             var pass = minOk && restoreOk && error is null && saved == "Ctrl+Shift+F9"
-                       && customMinOk && disabledOk;
+                       && customMinOk && disabledOk
+                       && window.CycleHotkeyRegisteredForTest && cycleSafe;
 
             report.AppendLine($"RESULT={(pass ? "ok" : "fail")}");
             TryWrite(reportPath, report.ToString());

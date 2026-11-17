@@ -15,7 +15,7 @@
          全局代理、悬浮气泡（大小 / 边框颜色 / 手势 / 悬停时长）、全局快捷键。
          改动即保存：代理字段实时写进 ui.json；气泡、快捷键变化通过事件交给主窗口应用。 -->
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto">
         <StackPanel MaxWidth="560" HorizontalAlignment="Left" Margin="18,16,18,24">
 
             <!-- ===== 全局代理 ===== -->
@@ -155,47 +155,57 @@
             <TextBlock Text="全局快捷键" FontSize="14" FontWeight="SemiBold" />
             <TextBlock Style="{StaticResource Hint}" MaxWidth="560" HorizontalAlignment="Left"
                        Margin="0,4,0,12"
-                       Text="在本程序运行期间全局生效——远程桌面处于全屏、焦点在远程画面里时同样管用。点右侧按钮后直接按下想要的组合键（必须带 Ctrl / Alt / Win），Esc 取消录制，Backspace 清除。改动立即生效。" />
+                       Text="在本程序运行期间全局生效——远程桌面处于全屏、焦点在远程画面里时同样管用。点按钮后直接按下想要的组合键（必须带 Ctrl / Alt / Win），Esc 取消录制，Backspace 清除。改动立即生效。" />
 
-            <!-- 最小化 / 恢复 -->
-            <Grid Margin="0,0,0,10">
+            <!-- 与上面的「气泡手势」共用 90 + * 两列：按钮左边缘与下拉框严格对齐；
+                 按钮高度 23 = 下拉框外框（1px 边框 + 21 内容），视觉上完全一致 -->
+            <Grid Width="440" HorizontalAlignment="Left">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="90" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                    <TextBlock Text="最小化 / 恢复窗口" FontSize="12.5" />
-                    <TextBlock Text="在最小化与还原之间切换" Style="{StaticResource Hint}"
-                               Margin="0,2,0,0" />
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="最小化" FontSize="12.5" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                    <Button x:Name="MinimizeHotkeyButton" Style="{StaticResource SecondaryButton}"
+                            Width="150" Height="23" Padding="8,0"
+                            Click="OnCaptureMinimizeClick" />
+                    <Button Content="清除" Style="{StaticResource SecondaryButton}"
+                            Width="50" Height="23" Padding="8,0" Margin="6,0,0,0"
+                            Click="OnClearMinimizeClick" ToolTip="取消这条热键" />
                 </StackPanel>
-                <Button x:Name="MinimizeHotkeyButton" Grid.Column="1" Style="{StaticResource SecondaryButton}"
-                        Width="150" Padding="8,5" Margin="0,0,6,0"
-                        Click="OnCaptureMinimizeClick" />
-                <Button Grid.Column="2" Content="清除" Style="{StaticResource SecondaryButton}"
-                        Padding="10,5" Click="OnClearMinimizeClick" ToolTip="取消这条热键" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="退出全屏" FontSize="12.5" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                    <Button x:Name="EscapeHotkeyButton" Style="{StaticResource SecondaryButton}"
+                            Width="150" Height="23" Padding="8,0"
+                            Click="OnCaptureEscapeClick" />
+                    <Button Content="清除" Style="{StaticResource SecondaryButton}"
+                            Width="50" Height="23" Padding="8,0" Margin="6,0,0,0"
+                            Click="OnClearEscapeClick" ToolTip="取消这条热键" />
+                </StackPanel>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="切换主机" FontSize="12.5" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                    <Button x:Name="CycleHostHotkeyButton" Style="{StaticResource SecondaryButton}"
+                            Width="150" Height="23" Padding="8,0"
+                            Click="OnCaptureCycleHostClick" />
+                    <Button Content="清除" Style="{StaticResource SecondaryButton}"
+                            Width="50" Height="23" Padding="8,0" Margin="6,0,0,0"
+                            Click="OnClearCycleHostClick" ToolTip="取消这条热键" />
+                </StackPanel>
             </Grid>
 
-            <!-- 退出全屏 -->
-            <Grid Margin="0,0,0,4">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                    <TextBlock Text="退出全屏 / 最大化布局" FontSize="12.5" />
-                    <TextBlock Text="逐级退回：先退全屏，再退最大化布局" Style="{StaticResource Hint}"
-                               Margin="0,2,0,0" />
-                </StackPanel>
-                <Button x:Name="EscapeHotkeyButton" Grid.Column="1" Style="{StaticResource SecondaryButton}"
-                        Width="150" Padding="8,5" Margin="0,0,6,0"
-                        Click="OnCaptureEscapeClick" />
-                <Button Grid.Column="2" Content="清除" Style="{StaticResource SecondaryButton}"
-                        Padding="10,5" Click="OnClearEscapeClick" ToolTip="取消这条热键" />
-            </Grid>
+            <TextBlock Style="{StaticResource Hint}" MaxWidth="560" HorizontalAlignment="Left"
+                       Margin="0,6,0,0" TextWrapping="Wrap"
+                       Text="「最小化」在最小化与还原之间切换；「退出全屏」逐级退回——先退全屏，再退最大化布局；「切换主机」在全屏下依次切到下一台已连接的主机，到头再回第一台。" />
 
-            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+            <StackPanel Orientation="Horizontal" Margin="180,12,0,0">
                 <Button Content="保存" Style="{StaticResource PrimaryButton}"
                         Padding="16,5" Margin="0,0,8,0" Click="OnSaveClick"
                         ToolTip="落盘并关闭全局设置标签，回到主页" />

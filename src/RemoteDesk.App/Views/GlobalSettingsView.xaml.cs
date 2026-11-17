@@ -11,6 +11,7 @@ internal sealed class HotkeysChangedEventArgs : EventArgs
 {
     public HotkeyBinding? Minimize { get; init; }
     public HotkeyBinding? Escape { get; init; }
+    public HotkeyBinding? CycleHost { get; init; }
 }
 
 /// <summary>手势下拉项：Value 存进 ui.json，Label 只给用户看。</summary>
@@ -56,6 +57,7 @@ internal partial class GlobalSettingsView : UserControl
     private readonly UiState _state;
     private HotkeyBinding? _minimize;
     private HotkeyBinding? _escape;
+    private HotkeyBinding? _cycleHost;
     private Button? _capturing;
     private bool _loadingSizes;
     private bool _loadingGestures;
@@ -101,6 +103,7 @@ internal partial class GlobalSettingsView : UserControl
 
         _minimize = HotkeyBinding.Parse(state.MinimizeHotkey);
         _escape = HotkeyBinding.Parse(state.EscapeHotkey);
+        _cycleHost = HotkeyBinding.Parse(state.CycleHostHotkey);
         RefreshHotkeyButtons();
 
         BuildBorderSwatches();
@@ -118,6 +121,9 @@ internal partial class GlobalSettingsView : UserControl
         LoadGestureSettings();
         SyncOpacity(state.BubbleOpacity);
     }
+
+    /// <summary>自检用：滚到底，好把快捷键区拍进截图。</summary>
+    internal void ScrollToEndForTest() => SettingsScroll.ScrollToEnd();
 
     // ================= 气泡透明度 =================
 
@@ -599,6 +605,8 @@ internal partial class GlobalSettingsView : UserControl
 
     private void OnCaptureEscapeClick(object sender, RoutedEventArgs e) => BeginCapture(EscapeHotkeyButton);
 
+    private void OnCaptureCycleHostClick(object sender, RoutedEventArgs e) => BeginCapture(CycleHostHotkeyButton);
+
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         if (_capturing is null)
@@ -655,9 +663,13 @@ internal partial class GlobalSettingsView : UserControl
         {
             _minimize = binding;
         }
-        else
+        else if (ReferenceEquals(target, EscapeHotkeyButton))
         {
             _escape = binding;
+        }
+        else
+        {
+            _cycleHost = binding;
         }
     }
 
@@ -665,10 +677,16 @@ internal partial class GlobalSettingsView : UserControl
     {
         MinimizeHotkeyButton.Content = _minimize?.ToString() ?? "未设置";
         EscapeHotkeyButton.Content = _escape?.ToString() ?? "未设置";
+        CycleHostHotkeyButton.Content = _cycleHost?.ToString() ?? "未设置";
     }
 
     private void RaiseHotkeys() =>
-        HotkeysChosen?.Invoke(this, new HotkeysChangedEventArgs { Minimize = _minimize, Escape = _escape });
+        HotkeysChosen?.Invoke(this, new HotkeysChangedEventArgs
+        {
+            Minimize = _minimize,
+            Escape = _escape,
+            CycleHost = _cycleHost
+        });
 
     private void OnClearMinimizeClick(object sender, RoutedEventArgs e)
     {
@@ -684,12 +702,20 @@ internal partial class GlobalSettingsView : UserControl
         RaiseHotkeys();
     }
 
+    private void OnClearCycleHostClick(object sender, RoutedEventArgs e)
+    {
+        _cycleHost = null;
+        RefreshHotkeyButtons();
+        RaiseHotkeys();
+    }
+
     private void OnSaveClick(object sender, RoutedEventArgs e) => SaveRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnResetDefaultsClick(object sender, RoutedEventArgs e)
     {
         _minimize = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultMinimizeHotkey);
         _escape = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultEscapeHotkey);
+        _cycleHost = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultCycleHostHotkey);
         RefreshHotkeyButtons();
         RaiseHotkeys();
     }

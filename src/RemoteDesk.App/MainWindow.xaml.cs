@@ -384,6 +384,7 @@ public partial class MainWindow : Window
 
     private const int HotkeyFullscreen = 0x9001;
     private const int HotkeyMinimize = 0x9002;
+    private const int HotkeyCycleHost = 0x9003;
     private const int WmHotkey = 0x0312;
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -411,23 +412,29 @@ public partial class MainWindow : Window
     }
 
     // ================= 全局快捷键 =================
-    // 两条：最小化/恢复（默认 Ctrl+Alt+M）、退出全屏（默认 Ctrl+Alt+Break，沿用 mstsc 习惯）。
+    // 三条：最小化/恢复（默认 Ctrl+Alt+M）、退出全屏（默认 Ctrl+Alt+Break，沿用 mstsc 习惯）、
+    // 多主机轮询切换（默认 Ctrl+Alt+Right，全屏下依次切到下一台已连接主机）。
     // 都能在「设置」里改，存进 ui.json；空串表示这条功能不设热键。
 
     private HotkeyBinding? _minimizeHotkey;
     private HotkeyBinding? _escapeHotkey;
+    private HotkeyBinding? _cycleHostHotkey;
+
+    /// <summary>轮询切换热键这一轮是否注册成功（被别的程序占用时为 false）。</summary>
+    private bool _cycleHotkeyRegistered;
 
     /// <summary>从最小化还原时回到哪个窗口状态。全屏其实也是 Maximized，所以要记下来。</summary>
     private WindowState _stateBeforeMinimize = WindowState.Normal;
 
     /// <summary>
-    /// 按 ui.json 里的设置（重新）注册两条热键。返回给用户看的提示，
+    /// 按 ui.json 里的设置（重新）注册三条热键。返回给用户看的提示，
     /// null 表示都注册上了。改完设置立刻调用，不用重启。
     /// </summary>
     internal string? ApplyHotkeys()
     {
         _escapeHotkey = ResolveHotkey(_uiState.EscapeHotkey, UiState.DefaultEscapeHotkey);
         _minimizeHotkey = ResolveHotkey(_uiState.MinimizeHotkey, UiState.DefaultMinimizeHotkey);
+        _cycleHostHotkey = ResolveHotkey(_uiState.CycleHostHotkey, UiState.DefaultCycleHostHotkey);
 
         var conflicts = new List<string>();
 
@@ -447,6 +454,20 @@ public partial class MainWindow : Window
         else if (_minimizeHotkey is not null)
         {
             conflicts.Add($"「{_minimizeHotkey}」最小化");
+        }
+
+        if (TryRegisterHotkey(HotkeyCycleHost, _cycleHostHotkey))
+        {
+            _cycleHotkeyRegistered = true;
+        }
+        else
+        {
+            _cycleHotkeyRegistered = false;
+
+            if (_cycleHostHotkey is not null)
+            {
+                conflicts.Add($"「{_cycleHostHotkey}」多主机轮询切换");
+            }
         }
 
         if (conflicts.Count == 0)
@@ -522,10 +543,47 @@ public partial class MainWindow : Window
                     ToggleMinimizeViaHotkey();
                     handled = true;
                     break;
+
+                case HotkeyCycleHost:
+                    CycleHostViaHotkey();
+                    handled = true;
+                    break;
             }
         }
 
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 多主机轮询切换：按侧栏顺序找下一台已经连上的主机切过去，到末尾再回到第一台。
+    /// 只认「已连接」的会话 —— 还在拨号 / 已断开的跳过，否则按一下会切到黑屏。
+    /// </summary>
+    private void CycleHostViaHotkey()
+    {
+        // 侧栏顺序就是 _vm.Profiles 的顺序，用户拖动排序后轮询顺序也跟着变
+        var connected = _vm.Profiles
+            .Where(p => _sessionViews.TryGetValue(p, out var view)
+                        && view.Session is { State: RemoteSessionState.Connected })
+            .ToList();
+
+        if (connected.Count == 0)
+        {
+            FlashStatus("没有已连接的主机，无法轮询切换", false, null);
+            return;
+        }
+
+        if (connected.Count == 1)
+        {
+            FlashStatus($"只有「{connected[0].DisplayTitle}」一台已连接，无需切换", true, null);
+            return;
+        }
+
+        var current = _activeKey as ConnectionProfile;
+        var index = current is null ? -1 : connected.IndexOf(current);
+        var next = connected[(index + 1) % connected.Count];
+
+        OnBubbleSwitch(next);
+        FlashStatus($"已切换到「{next.DisplayTitle}」", true, null);
     }
 
     /// <summary>
@@ -2205,9 +2263,10 @@ public partial class MainWindow : Window
 
     // ================= 全局快捷键的自检钩子 =================
 
-    /// <summary>自检用：两条热键当前绑定的组合。</summary>
+    /// <summary>自检用：三条热键当前绑定的组合。</summary>
     internal string HotkeyStateForTest =>
-        $"min={( _minimizeHotkey?.ToString() ?? "none")};esc={(_escapeHotkey?.ToString() ?? "none")}";
+        $"min={(_minimizeHotkey?.ToString() ?? "none")};esc={(_escapeHotkey?.ToString() ?? "none")}"
+        + $";cycle={(_cycleHostHotkey?.ToString() ?? "none")}";
 
     /// <summary>
     /// 自检用：发一条 WM_HOTKEY 给窗口自己，走的是和真按键完全一样的分发路径
@@ -2215,18 +2274,32 @@ public partial class MainWindow : Window
     /// </summary>
     internal bool SimulateHotkeyForTest(int which)
     {
-        var id = which == HotkeyMinimize ? HotkeyMinimize : HotkeyFullscreen;
+        var id = which switch
+        {
+            HotkeyMinimize => HotkeyMinimize,
+            HotkeyCycleHost => HotkeyCycleHost,
+            _ => HotkeyFullscreen
+        };
         return _hwnd != IntPtr.Zero
                && PostMessageW(_hwnd, WmHotkey, new IntPtr(id), IntPtr.Zero);
     }
 
     internal int MinimizeHotkeyIdForTest => HotkeyMinimize;
 
-    /// <summary>自检用：直接改两条热键并立即生效（等价于在设置窗口里改完保存）。</summary>
-    internal string? SetHotkeysForTest(string minimize, string escape)
+    internal int CycleHotkeyIdForTest => HotkeyCycleHost;
+
+    internal bool CycleHotkeyRegisteredForTest => _cycleHotkeyRegistered;
+
+    /// <summary>自检用：直接改三条热键并立即生效（等价于在设置窗口里改完保存）。cycle 传 null 表示不动它。</summary>
+    internal string? SetHotkeysForTest(string minimize, string escape, string? cycle = null)
     {
         _uiState.MinimizeHotkey = minimize;
         _uiState.EscapeHotkey = escape;
+
+        if (cycle is not null)
+        {
+            _uiState.CycleHostHotkey = cycle;
+        }
 
         // 自检要看得到落盘，所以这里不看 SuppressConfigSave
         _uiState.Save();
@@ -2241,6 +2314,9 @@ public partial class MainWindow : Window
     }
 
     internal void CloseSettingsForTest() => CloseSettingsTab();
+
+    /// <summary>自检用：把全局设置页滚到底，便于拍到快捷键区。</summary>
+    internal void ScrollSettingsToEndForTest() => _settingsView?.ScrollToEndForTest();
 
     /// <summary>自检用：用真实鼠标把气泡往下拖一段，返回拖动前后的 Top。</summary>
     internal async Task<(double Before, double After, double During, bool PanelDuring)> DragBubbleForTestAsync(int deltaY)
@@ -2389,6 +2465,7 @@ public partial class MainWindow : Window
             {
                 UnregisterHotKey(_hwnd, HotkeyFullscreen);
                 UnregisterHotKey(_hwnd, HotkeyMinimize);
+                UnregisterHotKey(_hwnd, HotkeyCycleHost);
             }
         };
 
@@ -2396,6 +2473,7 @@ public partial class MainWindow : Window
         {
             _uiState.MinimizeHotkey = args.Minimize?.ToSettingString() ?? string.Empty;
             _uiState.EscapeHotkey = args.Escape?.ToSettingString() ?? string.Empty;
+            _uiState.CycleHostHotkey = args.CycleHost?.ToSettingString() ?? string.Empty;
 
             if (!SuppressConfigSave)
             {
@@ -3925,6 +4003,7 @@ public partial class MainWindow : Window
         {
             UnregisterHotKey(_hwnd, HotkeyFullscreen);
             UnregisterHotKey(_hwnd, HotkeyMinimize);
+            UnregisterHotKey(_hwnd, HotkeyCycleHost);
         }
 
         _hwndSource?.RemoveHook(WndProc);
