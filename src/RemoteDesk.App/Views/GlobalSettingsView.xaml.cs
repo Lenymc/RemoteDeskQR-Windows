@@ -91,6 +91,9 @@ internal partial class GlobalSettingsView : UserControl
     /// <summary>点了「保存」：落盘并关闭设置标签回主页（对齐 Android 版）。</summary>
     public event EventHandler? SaveRequested;
 
+    /// <summary>点了「取消」：不落盘直接关页回主页（已即时生效的改动保留）。</summary>
+    public event EventHandler? CancelRequested;
+
     public GlobalSettingsView(ViewModels.MainViewModel vm, UiState state)
     {
         InitializeComponent();
@@ -710,6 +713,8 @@ internal partial class GlobalSettingsView : UserControl
     }
 
     private void OnSaveClick(object sender, RoutedEventArgs e) => SaveRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnCancelClick(object sender, RoutedEventArgs e) => CancelRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnResetDefaultsClick(object sender, RoutedEventArgs e)
     {

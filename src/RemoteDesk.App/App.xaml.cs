@@ -1764,7 +1764,8 @@ public partial class App : Application
             report.AppendLine($"RESTORED_BY_HOTKEY={restoreOk}");
 
             // 1.5) 轮询切换热键：注册上了没有；没有会话时按一下不能崩，也不该动窗口状态
-            report.AppendLine($"CYCLE_REGISTERED={window.CycleHotkeyRegisteredForTest}");
+            var cycleRegistered = window.CycleHotkeyRegisteredForTest;
+            report.AppendLine($"CYCLE_REGISTERED={cycleRegistered}");
             window.SimulateHotkeyForTest(window.CycleHotkeyIdForTest);
             await Task.Delay(300);
             var cycleSafe = window.StateForTest != WindowState.Minimized;
@@ -1802,15 +1803,14 @@ public partial class App : Application
             window.CloseSettingsForTest();
 
             // 4) 允许「不要热键」：空串应解析成不注册，而不是回落到默认值
-            var disableError = window.SetHotkeysForTest(string.Empty, string.Empty);
+            var disableError = window.SetHotkeysForTest(string.Empty, string.Empty, string.Empty);
             report.AppendLine($"DISABLE_APPLIED={disableError is null}");
             report.AppendLine($"HOTKEY_DISABLED={window.HotkeyStateForTest}");
-            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none;cycle=Ctrl+Alt+Right";
+            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none;cycle=none";
 
             var pass = minOk && restoreOk && error is null && saved == "Ctrl+Shift+F9"
                        && customMinOk && disabledOk
-                       && window.CycleHotkeyRegisteredForTest && cycleSafe;
-
+                       && cycleRegistered && cycleSafe;
             report.AppendLine($"RESULT={(pass ? "ok" : "fail")}");
             TryWrite(reportPath, report.ToString());
         }

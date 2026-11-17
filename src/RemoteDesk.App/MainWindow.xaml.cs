@@ -2560,6 +2560,13 @@ public partial class MainWindow : Window
             FlashStatus("全局设置已保存", true, null);
         };
 
+        // 取消：不落盘直接关页。气泡 / 代理 / 热键本来就「改动即生效」，这里只保证不额外写盘
+        _settingsView.CancelRequested += (_, _) =>
+        {
+            CloseSettingsTab();
+            FlashStatus("已关闭全局设置", true, null);
+        };
+
         // 增删了全局代理：重新挂监听、清理主机里指向已删代理的引用、落盘并刷新只读展示
         _settingsView.GlobalProxiesChanged += (_, _) =>
         {
