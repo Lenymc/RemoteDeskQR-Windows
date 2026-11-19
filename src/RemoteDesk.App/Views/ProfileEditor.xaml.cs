@@ -128,7 +128,8 @@ public partial class ProfileEditor : UserControl
             var proxy = globals[i];
             ProxySourceBox.Items.Add(new ComboBoxItem
             {
-                Content = $"全局代理 {i + 1}（{proxy.Summary}）",
+                // 名称优先（留空时 DisplayName 自动退回「全局代理 N」）
+                Content = $"{proxy.DisplayName}（{proxy.Summary}）",
                 Tag = proxy.Id
             });
         }

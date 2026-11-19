@@ -55,6 +55,18 @@ public sealed class TunnelServer : IAsyncDisposable
 
     public event EventHandler<TunnelLogEventArgs>? Log;
 
+    /// <summary>
+    /// 某条本地连接已经通过代理打通到目标（参数是连接序号）。
+    /// 连通性探测靠它把「建链耗时」和「往返时延」分开量：建链完成之后再发一次握手，
+    /// 量到的才是纯 RTT，而不是把代理拨号的时间也算进去。
+    /// </summary>
+    public event EventHandler<int>? ChannelEstablished;
+
+    private volatile string? _lastDialError;
+
+    /// <summary>最近一次「本地连接 → 代理 → 目标」建立失败的原始原因（成功后清空）。</summary>
+    public string? LastDialError => _lastDialError;
+
     /// <summary>本地监听地址（回环地址，通常是 127.0.0.x）。</summary>
     public string BindAddress { get; }
 
@@ -191,7 +203,9 @@ public sealed class TunnelServer : IAsyncDisposable
         {
             incoming.NoDelay = true;
             channel = await _connector.ConnectAsync(TargetHost, TargetPort, ct).ConfigureAwait(false);
+            _lastDialError = null;
             Emit(TunnelLogLevel.Info, $"#{index} 通道已建立，开始转发数据");
+            ChannelEstablished?.Invoke(this, index);
 
             var clientStream = incoming.GetStream();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -224,6 +238,7 @@ public sealed class TunnelServer : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            _lastDialError = ex.Message;
             Emit(TunnelLogLevel.Error, $"#{index} 建立通道失败：{ex.Message}");
         }
         finally

@@ -32,10 +32,16 @@
             <WrapPanel x:Name="ProxyTabs" Orientation="Horizontal" Margin="0,8,0,0" />
             <TextBlock Style="{StaticResource Hint}" MaxWidth="560" HorizontalAlignment="Left"
                        Margin="0,6,0,0" TextWrapping="Wrap"
-                       Text="可配多条：「＋」新增一条，选中某条后点标签上的「✕」删除它。主机在「代理」页的「代理来源」里选择具体用哪一条。" />
+                       Text="可配多条：「＋」新增一条，选中某条后点标签上的「✕」删除它。主机在「代理」页的「代理来源」里选择具体用哪一条；名称留空则按序号显示「全局代理 N」。" />
 
             <StackPanel x:Name="ProxyForm" Margin="0,12,0,0">
-                <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" />
+                <!-- 名称可自定义：留空则按序号显示「全局代理 N」 -->
+                <TextBlock Text="名称" Style="{StaticResource FieldLabel}" />
+                <TextBox x:Name="ProxyNameBox" Width="440" HorizontalAlignment="Left"
+                         Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="给这条全局代理起个名字（会显示在标签和主机卡片上）；留空则按序号显示「全局代理 N」" />
+
+                <TextBlock Text="代理类型" Style="{StaticResource FieldLabel}" Margin="0,10,0,0" />
                 <ComboBox x:Name="ProxyTypeBox" Width="440" HorizontalAlignment="Left"
                           DisplayMemberPath="Label"
                           SelectedValuePath="Value"

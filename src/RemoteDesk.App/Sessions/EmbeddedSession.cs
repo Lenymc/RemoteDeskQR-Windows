@@ -131,6 +131,53 @@ public sealed class EmbeddedSession : IAsyncDisposable
         _ = WaitForControlAsync();
     }
 
+    /// <summary>
+    /// 掉线后原地重试：复用同一个控件和同一条隧道，既不新建标签页，也不切到前台。
+    /// 隧道对每条本地连接都会重新经代理拨号，所以原地 Connect() 在资源层面
+    /// 就是「重开一条通道」，与重建会话等价，但用户什么都不会看到。
+    /// 返回 false 表示没法原地重试（控件/隧道已失效），由调用方决定是否重建会话。
+    /// </summary>
+    public bool RetryConnect()
+    {
+        if (_tunnel is null || Host.Ocx is null || !Host.IsReady)
+        {
+            return false;
+        }
+
+        if (State is RemoteSessionState.Connected or RemoteSessionState.Connecting)
+        {
+            return false;
+        }
+
+        // 复位上一轮连接留下的状态：超时计时、进度日志、凭据框填充器
+        _watch.Stop();
+        StopCredentialFiller();
+        _connectIssued = false;
+        _wasConnected = false;
+        _progressTicks = 0;
+        _slowHintShown = false;
+        FailureDiagnostics = null;
+
+        State = RemoteSessionState.Connecting;
+        StatusText = "正在连接…";
+        StateChanged?.Invoke(this, EventArgs.Empty);
+
+        _ = ConfigureAndConnectSafelyAsync();
+        return true;
+    }
+
+    private async Task ConfigureAndConnectSafelyAsync()
+    {
+        try
+        {
+            await ConfigureAndConnectAsync();
+        }
+        catch (Exception ex)
+        {
+            Fail($"发起连接失败：{ex.Message}");
+        }
+    }
+
     private TaskCompletionSource<bool>? _connectGate;
 
     private void OnHostHandleCreated(object? sender, EventArgs e)

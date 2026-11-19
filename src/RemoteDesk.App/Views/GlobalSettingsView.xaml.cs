@@ -67,6 +67,9 @@ internal partial class GlobalSettingsView : UserControl
     /// <summary>全局代理标签里当前选中的那一条（表单绑它）。</summary>
     private ProxySettings _selectedProxy = new();
 
+    /// <summary>正在监听 Name 变化的那条代理（换选中项时换订阅）。</summary>
+    private ProxySettings? _nameWatched;
+
     /// <summary>开始录制快捷键：主窗口要先撤掉已注册热键，否则系统把组合键吞掉录不到。</summary>
     public event EventHandler? CaptureStarted;
 
@@ -438,31 +441,41 @@ internal partial class GlobalSettingsView : UserControl
         }
 
         ProxyTabs.Children.Clear();
+        _proxyTabLabels.Clear();
 
         for (var i = 0; i < list.Count; i++)
         {
-            ProxyTabs.Children.Add(MakeProxyTab(list[i], i + 1));
+            ProxyTabs.Children.Add(MakeProxyTab(list[i]));
         }
 
         ProxyTabs.Children.Add(MakeAddProxyButton());
         BindProxyForm(_selectedProxy);
     }
 
+    /// <summary>标签上的文字控件，按代理记下来：改了名称要就地刷新，不必整行重建。</summary>
+    private readonly Dictionary<ProxySettings, TextBlock> _proxyTabLabels = new();
+
     /// <summary>一条代理的标签：选中态高亮；选中的那条右侧多一个「✕」用来删除。</summary>
-    private Border MakeProxyTab(ProxySettings proxy, int ordinal)
+    private Border MakeProxyTab(ProxySettings proxy)
     {
         var selected = ReferenceEquals(proxy, _selectedProxy);
         var content = new StackPanel { Orientation = Orientation.Horizontal };
 
-        content.Children.Add(new TextBlock
+        var label = new TextBlock
         {
-            Text = $"全局代理 {ordinal}",
+            // 自定义名称优先，留空才显示「全局代理 N」
+            Text = proxy.DisplayName,
             FontSize = 12.5,
+            MaxWidth = 160,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = selected
                 ? (Brush)FindResource("AccentDarkBrush")
                 : (Brush)FindResource("TextBrush")
-        });
+        };
+
+        _proxyTabLabels[proxy] = label;
+        content.Children.Add(label);
 
         if (selected)
         {
@@ -569,6 +582,18 @@ internal partial class GlobalSettingsView : UserControl
     {
         ProxyForm.DataContext = proxy;
 
+        // 名称是即时输入的：标签上的文字要跟着变，不用等切页
+        if (!ReferenceEquals(_nameWatched, proxy))
+        {
+            if (_nameWatched is not null)
+            {
+                _nameWatched.PropertyChanged -= OnProxyNameChanged;
+            }
+
+            _nameWatched = proxy;
+            proxy.PropertyChanged += OnProxyNameChanged;
+        }
+
         _syncingProxyPassword = true;
         try
         {
@@ -589,6 +614,20 @@ internal partial class GlobalSettingsView : UserControl
 
         // PasswordBox 不走双向绑定，直接把明文写进选中的代理对象（落盘时由 DPAPI 加密）
         _selectedProxy.Password = ProxyPasswordBox.Password;
+    }
+
+    /// <summary>名称边输边生效：标签文字就地刷新（重建整行会让输入框丢焦点）。</summary>
+    private void OnProxyNameChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ProxySettings.Name) || sender is not ProxySettings proxy)
+        {
+            return;
+        }
+
+        if (_proxyTabLabels.TryGetValue(proxy, out var label))
+        {
+            label.Text = proxy.DisplayName;
+        }
     }
 
     // ================= 快捷键录制 =================

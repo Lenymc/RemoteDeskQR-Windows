@@ -39,7 +39,8 @@ public partial class MainWindow : Window
     private ProfileEditor _editor = null!;
     private HomeView _home = null!;
     private Views.GlobalSettingsView? _settingsView;
-    private object _activeKey = ConfigTabKey;
+    // 启动就停在首页：不要再把「配置」页摆在最前面（第一台主机的表单）
+    private object _activeKey = HomeTabKey;
     private readonly UiState _uiState = UiState.Load();
 
     /// <summary>进入配置页时留的值快照：「取消」用它把表单恢复原样。</summary>
@@ -700,13 +701,43 @@ public partial class MainWindow : Window
                 attempt++;
                 _vm.Log(TunnelLogLevel.Info, $"自动重连第 {attempt} 次…");
 
+                var retriedInPlace = false;
                 try
                 {
-                    await ReconnectAsync(profile);
+                    // 优先原地重试：复用同一个控件 + 同一条隧道，不新建标签页、不切前台。
+                    // 多开时掉线的那台就在自己的标签页里安静重连，用户正在看的那台不受影响。
+                    if (_sessionViews.TryGetValue(profile, out var live) && live.Session is { } liveSession)
+                    {
+                        retriedInPlace = liveSession.RetryConnect();
+                    }
                 }
                 catch (Exception ex)
                 {
                     _vm.Log(TunnelLogLevel.Warning, $"自动重连出错：{ex.Message}");
+                }
+
+                if (!retriedInPlace)
+                {
+                    // 控件或隧道已经失效，只能重建会话。重建必须先切到该标签页让控件拿到真实窗口，
+                    // 所以只在「用户正看着这条会话」时才做；后台会话保持断开，等用户自己点重连。
+                    if (Equals(_activeKey, profile))
+                    {
+                        try
+                        {
+                            await ReconnectAsync(profile);
+                        }
+                        catch (Exception ex)
+                        {
+                            _vm.Log(TunnelLogLevel.Warning, $"自动重连出错：{ex.Message}");
+                        }
+                    }
+                    else
+                    {
+                        _vm.Log(TunnelLogLevel.Warning,
+                            $"「{profile.DisplayTitle}」无法原地重试（控件或隧道已失效），"
+                            + "保持断开；切到该标签页后点「重新连接」即可。");
+                        return;
+                    }
                 }
 
                 // 给这次重连留出落地时间，连上就收工
@@ -2448,9 +2479,11 @@ public partial class MainWindow : Window
         _editor.OpenExternalRequested += OnOpenExternalRequested;
         _editor.SaveRequested += (_, _) => CommitProfileEdit();
         _editor.CancelRequested += (_, _) => CancelProfileEdit();
+        _editor.Visibility = Visibility.Collapsed;
         ContentHost.Children.Add(_editor);
 
-        EnsureConfigTab();
+        // 启动时不建「配置」标签页：它是可关闭的，等用户点「编辑」/「新建」时
+        // 再由 OpenConfigTab 调 EnsureConfigTab 挂回来。
     }
 
     /// <summary>构建全局设置页（以标签页打开，不再弹窗）。</summary>
@@ -3090,6 +3123,15 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>侧栏右键「连通性测试」：对这个主机做端到端探测（不影响当前选中的主机）。</summary>
+    private async void OnSessionMenuTest(object sender, RoutedEventArgs e)
+    {
+        if ((_contextMenuTarget ?? _vm.SelectedProfile) is { } profile)
+        {
+            await TestProfileConnectivityAsync(profile);
+        }
+    }
+
     private void OnSessionMenuDuplicate(object sender, RoutedEventArgs e)
     {
         if ((_contextMenuTarget ?? _vm.SelectedProfile) is { } profile)
@@ -3630,6 +3672,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        await TestProfileConnectivityAsync(profile);
+    }
+
+    /// <summary>
+    /// 端到端连通性测试：本机 → 隧道 → 代理 → 远程主机，四段全通且 RDP 服务真的回应才算通。
+    /// 延时显示的是这次握手的往返时间（客户端 ↔ 远程主机），建链耗时单独记在日志里。
+    /// </summary>
+    private async Task TestProfileConnectivityAsync(ConnectionProfile profile)
+    {
         var error = ValidateProfile(profile);
         if (error is not null)
         {
@@ -3640,21 +3691,32 @@ public partial class MainWindow : Window
         SetBusy(true);
         try
         {
-            _vm.Log(TunnelLogLevel.Info, "开始连通性测试…");
+            _vm.Log(TunnelLogLevel.Info, $"开始连通性测试：{profile.DisplayTitle}…");
             FlashStatus($"{profile.DisplayTitle} · 正在测试…", true, null);
 
-            var result = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
+            var result = await ConnectivityTester.TestEndToEndAsync(
+                profile.EffectiveProxy, profile.Host, profile.Port, profile.EffectiveLoopbackAddress);
 
             foreach (var step in result.Steps)
             {
                 _vm.Log(result.Success ? TunnelLogLevel.Info : TunnelLogLevel.Error, $"探测：{step}");
             }
 
+            var tooltip = result.Success
+                ? result.Message + $"\n\n时延（客户端 ↔ 远程主机）：{result.RttMilliseconds} ms"
+                  + $"\n建链耗时：{result.SetupMilliseconds} ms"
+                : result.Message;
+
             FlashStatus(result.Success
-                    ? $"{profile.DisplayTitle} · 连通正常 · 建链 {result.ConnectMilliseconds ?? (int)Math.Round(result.Elapsed.TotalMilliseconds)} ms"
+                    ? $"{profile.DisplayTitle} · 连通正常 · 延时 {result.RttMilliseconds} ms"
                     : $"{profile.DisplayTitle} · 连通失败 · {FirstLine(result.Message)}",
                 result.Success,
-                result.Message);
+                tooltip);
+        }
+        catch (Exception ex)
+        {
+            _vm.Log(TunnelLogLevel.Error, $"连通性测试异常：{ex.Message}");
+            FlashStatus($"{profile.DisplayTitle} · 连通性测试异常", false, ex.Message);
         }
         finally
         {

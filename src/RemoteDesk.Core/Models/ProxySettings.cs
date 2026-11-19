@@ -72,9 +72,30 @@ public sealed class ProxySettings : ObservableObject
         }
     }
 
-    /// <summary>显示名：「全局代理 1」这种，序号取自当前列表位置。</summary>
+    private string? _name;
+
+    /// <summary>
+    /// 自定义名称（可空）。留空时显示名按列表序号生成「全局代理 N」；
+    /// 填了就一律用填的，列表、标签、主机卡片都跟着走。
+    /// </summary>
+    public string? Name
+    {
+        get => _name;
+        set
+        {
+            if (Set(ref _name, string.IsNullOrWhiteSpace(value) ? null : value.Trim()))
+            {
+                Raise(nameof(DisplayName));
+            }
+        }
+    }
+
+    /// <summary>显示名：填了自定义名称就用它，否则「全局代理 N」，序号取自当前列表位置。</summary>
     [JsonIgnore]
-    public string DisplayName => GlobalIndexOf() is var index and > 0 ? $"全局代理 {index}" : "全局代理";
+    public string DisplayName =>
+        !string.IsNullOrWhiteSpace(_name)
+            ? _name!
+            : GlobalIndexOf() is var index and > 0 ? $"全局代理 {index}" : "全局代理";
 
     private ProxyType _type = ProxyType.None;
     private string _host = string.Empty;
@@ -163,6 +184,7 @@ public sealed class ProxySettings : ObservableObject
     public ProxySettings Clone() => new()
     {
         _id = Guid.NewGuid().ToString("N"),
+        _name = _name,
         _type = _type,
         _host = _host,
         _port = _port,

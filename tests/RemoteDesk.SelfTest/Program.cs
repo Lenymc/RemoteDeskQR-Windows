@@ -215,6 +215,113 @@ internal static class Program
             Assert(result.Message.Length > 0, "没有错误说明");
         });
 
+        await Test("端到端探测：RDP 服务回应握手才算通，延时是往返时间", async () =>
+        {
+            var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var fakePort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+            var server = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+
+                // 先收下 19 字节的 X.224 连接请求
+                var request = new byte[19];
+                var got = 0;
+                while (got < request.Length)
+                {
+                    var read = await stream.ReadAsync(request.AsMemory(got));
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    got += read;
+                }
+
+                // 回 X.224 Connection Confirm + RDP_NEG_RSP（选 SSL）
+                var response = new byte[]
+                {
+                    0x03, 0x00, 0x00, 0x13,
+                    0x0E, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00,
+                    0x02, 0x00, 0x08, 0x00,
+                    0x01, 0x00, 0x00, 0x00
+                };
+                await stream.WriteAsync(response);
+                await stream.FlushAsync();
+                await Task.Delay(200);
+            });
+
+            var settings = new ProxySettings { Type = ProxyType.None, ConnectTimeoutSeconds = 3 };
+            var result = await ConnectivityTester.TestEndToEndAsync(settings, "127.0.0.1", fakePort, null, Ct(15));
+
+            listener.Stop();
+            await server;
+
+            Assert(result.Success, "RDP 服务已回应，应判为连通：" + result.Message);
+            Assert(result.RttMilliseconds is not null, "应给出往返时延");
+            Assert(result.SetupMilliseconds is not null, "应给出建链耗时");
+            Assert(result.Steps.Count >= 4, $"应有四个阶段的明细，实际 {result.Steps.Count} 条");
+            Assert(result.Message.Contains("全链路"), "结论应说明全链路可用：" + result.Message);
+        });
+
+        await Test("端到端探测：端口通但不回 RDP 握手时判失败", async () =>
+        {
+            var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var deadPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+            // 只接受连接、立刻关掉：模拟「端口开着但不是远程桌面」
+            var server = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                await Task.Delay(50);
+            });
+
+            var settings = new ProxySettings { Type = ProxyType.None, ConnectTimeoutSeconds = 3 };
+            var result = await ConnectivityTester.TestEndToEndAsync(settings, "127.0.0.1", deadPort, null, Ct(15));
+
+            listener.Stop();
+            await server;
+
+            Assert(!result.Success, "没有 RDP 回应时不该判成连通");
+            Assert(result.Message.Contains("没有回应"), "应指出是 RDP 服务没回应：" + result.Message);
+            Assert(result.RttMilliseconds is null, "失败时不该给时延");
+        });
+
+        await Test("全局代理名称：自定义优先，留空回退「全局代理 N」且能落盘", () =>
+        {
+            var first = new ProxySettings();
+            var second = new ProxySettings();
+            var previous = ProxySettings.GlobalProxies;
+            ProxySettings.GlobalProxies = new List<ProxySettings> { first, second };
+
+            try
+            {
+                Assert(first.DisplayName == "全局代理 1", $"未命名时应按序号显示，实际 {first.DisplayName}");
+
+                second.Name = "  办公网  ";
+                Assert(second.Name == "办公网", $"名称应去掉首尾空格，实际「{second.Name}」");
+                Assert(second.DisplayName == "办公网", $"有名称时应直接用名称，实际 {second.DisplayName}");
+
+                // 落盘往返：ui.json 里要能存下名称
+                var json = System.Text.Json.JsonSerializer.Serialize(second);
+                var restored = System.Text.Json.JsonSerializer.Deserialize<ProxySettings>(json)!;
+                Assert(restored.Name == "办公网", $"名称未正确落盘：{json}");
+                Assert(restored.DisplayName == "办公网", "反序列化后应保持自定义名称");
+
+                second.Name = "   ";
+                Assert(second.DisplayName == "全局代理 2", $"清空后应回退序号，实际 {second.DisplayName}");
+            }
+            finally
+            {
+                ProxySettings.GlobalProxies = previous;
+            }
+
+            return Task.CompletedTask;
+        });
+
         await Test("回环地址池：分配不冲突，非法值被拒绝", () =>
         {
             var first = LoopbackAddressPool.Allocate(Array.Empty<string?>());
