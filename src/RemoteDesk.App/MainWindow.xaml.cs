@@ -152,6 +152,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 名称 / 类型 / 地址变了：主机「代理」页的下拉项（名称 + 摘要）和只读展示都要跟着换，
+        // 否则会一直挂着建项时的旧文字（「全局代理 1（直连）」这种）。
+        if (_editor is not null)
+        {
+            _editor.RefreshProxySources();
+        }
+
         RefreshGlobalProxySummaries();
 
         if (!SuppressConfigSave)
@@ -2880,6 +2887,12 @@ public partial class MainWindow : Window
         _editor.Visibility = key == ConfigTabKey ? Visibility.Visible : Visibility.Collapsed;
         _home.Visibility = key == HomeTabKey ? Visibility.Visible : Visibility.Collapsed;
 
+        // 每次切到配置页都按当前全局代理列表重建「代理来源」下拉：期间可能改过名称 / 增删过代理
+        if (key == ConfigTabKey)
+        {
+            _editor.RefreshProxySources();
+        }
+
         if (_settingsView is not null)
         {
             _settingsView.Visibility = key == SettingsTabKey ? Visibility.Visible : Visibility.Collapsed;
@@ -2939,7 +2952,7 @@ public partial class MainWindow : Window
         // 切到/切走会话标签都要让气泡跟着出现或收起
         UpdateFloatingBubble();
 
-        // 连通性测试等一次性结果压在状态栏那一格上，不被这里的常规文案冲掉
+        // 测试连通性等一次性结果压在状态栏那一格上，不被这里的常规文案冲掉
         ApplyStatusFlash();
     }
 
@@ -3123,7 +3136,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>侧栏右键「连通性测试」：对这个主机做端到端探测（不影响当前选中的主机）。</summary>
+    /// <summary>侧栏右键「测试连通性」：对这个主机做端到端探测（不影响当前选中的主机）。</summary>
     private async void OnSessionMenuTest(object sender, RoutedEventArgs e)
     {
         if ((_contextMenuTarget ?? _vm.SelectedProfile) is { } profile)
@@ -3332,6 +3345,58 @@ public partial class MainWindow : Window
             "CONFIG_TAB_AFTER_OPEN=" + ConfigTabOpen,
             "CONFIG_TAB_TITLE_BEFORE=" + titleBefore,
             "CONFIG_TAB_TITLE_AFTER=" + ConfigTabTitle);
+    }
+
+    /// <summary>
+    /// 自检用：打开首台主机的配置页，把「代理来源」下拉里每一行的文字读出来。
+    /// 期望看到的是全局代理的自定义名称（如「Debian（SOCKS5 …）」），而不是「全局代理 1」。
+    /// </summary>
+    internal string TestProxySourceItems()
+    {
+        if (_vm.Profiles.FirstOrDefault() is not { } profile)
+        {
+            return "PROXY_SOURCE=none";
+        }
+
+        OpenConfigTab(profile);
+        UpdateLayout();
+        Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+        var texts = _editor.ProxySourceTexts;
+        var lines = new List<string> { $"PROXY_SOURCE_COUNT={texts.Count}" };
+        for (var i = 0; i < texts.Count; i++)
+        {
+            lines.Add($"PROXY_SOURCE[{i}]={texts[i]}");
+        }
+
+        // 改名即时刷新：临时给第一条全局代理换个名字，下拉文字应立刻跟着换（随后改回原值）
+        if (ProxySettings.GlobalProxies.FirstOrDefault() is { } first)
+        {
+            var original = first.Name;
+            try
+            {
+                first.Name = "自检临时名称";
+                var hit = _editor.ProxySourceTexts.FirstOrDefault(t => t.Contains("自检临时名称"));
+                lines.Add(hit is null ? "PROXY_SOURCE_RENAME=fail" : $"PROXY_SOURCE_RENAME=ok|{hit}");
+            }
+            finally
+            {
+                first.Name = original;
+            }
+
+            var restored = _editor.ProxySourceTexts.ElementAtOrDefault(1);
+            lines.Add($"PROXY_SOURCE_RENAME_RESTORED={restored}");
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>自检用：展开 / 收起配置页的「代理来源」下拉（截图核对名称用）。</summary>
+    internal void SetProxySourceDropDownForTest(bool open)
+    {
+        _editor.SetProxySourceDropDown(open);
+        UpdateLayout();
+        Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
     }
 
     /// <summary>
@@ -3658,7 +3723,7 @@ public partial class MainWindow : Window
 
     private static string NameOf(HotkeyBinding? binding) => binding?.ToString() ?? "未设置";
 
-    // ================= 连通性测试 =================
+    // ================= 测试连通性 =================
 
     /// <summary>
     /// 测试连通性：结果只写状态栏那一行（不弹窗）。
@@ -3691,7 +3756,7 @@ public partial class MainWindow : Window
         SetBusy(true);
         try
         {
-            _vm.Log(TunnelLogLevel.Info, $"开始连通性测试：{profile.DisplayTitle}…");
+            _vm.Log(TunnelLogLevel.Info, $"开始测试连通性：{profile.DisplayTitle}…");
             FlashStatus($"{profile.DisplayTitle} · 正在测试…", true, null);
 
             var result = await ConnectivityTester.TestEndToEndAsync(
@@ -3715,8 +3780,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _vm.Log(TunnelLogLevel.Error, $"连通性测试异常：{ex.Message}");
-            FlashStatus($"{profile.DisplayTitle} · 连通性测试异常", false, ex.Message);
+            _vm.Log(TunnelLogLevel.Error, $"测试连通性异常：{ex.Message}");
+            FlashStatus($"{profile.DisplayTitle} · 测试连通性异常", false, ex.Message);
         }
         finally
         {
@@ -3734,7 +3799,7 @@ public partial class MainWindow : Window
     }
 
     // ---- 状态栏的一行临时提示 ----
-    // 连通性测试、配置不完整这类「一次性结果」走这里：显示在端点信息那一格，8 秒后自动让位，
+    // 测试连通性、配置不完整这类「一次性结果」走这里：显示在端点信息那一格，8 秒后自动让位，
     // 期间任何一次 UpdateShellState 都不会把它冲掉（配置页来回切也不会闪没）。
 
     private const int StatusFlashSeconds = 8;

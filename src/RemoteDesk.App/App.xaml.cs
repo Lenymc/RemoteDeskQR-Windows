@@ -283,6 +283,25 @@ public partial class App : Application
             return;
         }
 
+        // 隐藏诊断开关，用于验证配置页「代理来源」下拉显示的是全局代理名称：
+        //   RemoteDeskQR.exe --ui-proxy <报告路径>
+        var proxyIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-proxy", StringComparison.OrdinalIgnoreCase));
+        if (proxyIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var proxyReport = proxyIdx + 1 < e.Args.Length
+                ? e.Args[proxyIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-proxy.txt");
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiProxyAsync(proxyReport);
+            }));
+
+            return;
+        }
+
         // 隐藏诊断开关，用于验证「全局快捷键可自定义 + 热键最小化 / 恢复」：
         //   RemoteDeskQR.exe --hotkeys <报告路径>
         var hotkeyIdx = Array.FindIndex(e.Args, a =>
@@ -1889,6 +1908,53 @@ public partial class App : Application
         catch (Exception ex)
         {
             report.AppendLine($"MENU=exception: {ex.Message}");
+            TryWrite(reportPath, report.ToString());
+            Shutdown(6);
+        }
+    }
+
+    /// <summary>
+    /// 自检用：打开配置页，读「代理来源」下拉里每行文字，并把下拉展开截一张图。
+    /// 用来确认显示的是全局代理的自定义名称，而不是「全局代理 1 / 2」这种序号。
+    /// </summary>
+    private async Task RunUiProxyAsync(string reportPath)
+    {
+        var report = new StringBuilder();
+
+        try
+        {
+            var window = new MainWindow
+            {
+                SuppressConfigSave = true,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Topmost = true
+            };
+
+            window.Show();
+            window.Activate();
+            window.UpdateLayout();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            await Task.Delay(700);
+
+            report.AppendLine(window.TestProxySourceItems());
+            report.AppendLine(
+                $"SCREENSHOT_PROXY_PAGE={CaptureScreen(window, Path.ChangeExtension(reportPath, ".proxy.png"))}");
+
+            window.SetProxySourceDropDownForTest(true);
+            await Task.Delay(500);
+            report.AppendLine(
+                $"SCREENSHOT_PROXY_DROPDOWN={CaptureScreen(window, Path.ChangeExtension(reportPath, ".proxy-open.png"))}");
+            window.SetProxySourceDropDownForTest(false);
+
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"PROXY=exception: {ex.Message}");
             TryWrite(reportPath, report.ToString());
             Shutdown(6);
         }

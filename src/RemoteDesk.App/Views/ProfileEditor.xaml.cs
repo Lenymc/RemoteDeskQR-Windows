@@ -95,26 +95,24 @@ public partial class ProfileEditor : UserControl
         }
     }
 
-    /// <summary>全局代理增删之后由主窗口调用：重建下拉项并保持当前选择。</summary>
+    /// <summary>
+    /// 全局代理增删、或名称 / 类型 / 地址改过之后由主窗口调用：重建下拉项与只读展示。
+    /// 选中项一律按主机里记的 UseGlobalProxy / GlobalProxyId 反推，不留旧下标
+    /// （删掉一条之后旧下标会指到别的代理上）。下拉正展开时跳过，免得用户点一半被抽走。
+    /// </summary>
     public void RefreshProxySources()
     {
-        var selected = ProxySourceBox.SelectedIndex;
-        _syncingProxySource = true;
-        try
+        if (ProxySourceBox.IsDropDownOpen)
         {
-            RebuildProxySourceItems();
-            ProxySourceBox.SelectedIndex = Math.Clamp(selected, 0, Math.Max(0, ProxySourceBox.Items.Count - 1));
-            UpdateProxySourceUi();
+            return;
         }
-        finally
-        {
-            _syncingProxySource = false;
-        }
+
+        SyncProxySource();
     }
 
     /// <summary>
     /// 下拉项：第一项「自定义代理配置」，后面按 UiState.GlobalProxies 逐条列出来
-    /// （标签 = 全局代理序号 + 摘要）。选中项由主机的 UseGlobalProxy / GlobalProxyId 反推。
+    /// （标签 = 全局代理名称 + 摘要）。选中项由主机的 UseGlobalProxy / GlobalProxyId 反推。
     /// </summary>
     private void RebuildProxySourceItems()
     {
@@ -155,6 +153,15 @@ public partial class ProfileEditor : UserControl
 
         ProxySourceBox.SelectedIndex = index;
     }
+
+    /// <summary>自检用：读出「代理来源」下拉里每一行的文字（确认显示的是全局代理名称，而不是序号）。</summary>
+    internal IReadOnlyList<string> ProxySourceTexts =>
+        ProxySourceBox.Items.OfType<ComboBoxItem>()
+            .Select(item => item.Content?.ToString() ?? string.Empty)
+            .ToList();
+
+    /// <summary>自检用：展开 / 收起「代理来源」下拉，便于截图核对。</summary>
+    internal void SetProxySourceDropDown(bool open) => ProxySourceBox.IsDropDownOpen = open;
 
     private void UpdateProxySourceUi()
     {

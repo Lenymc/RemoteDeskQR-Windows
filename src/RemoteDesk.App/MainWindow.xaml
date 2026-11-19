@@ -71,12 +71,12 @@
                                 <MenuItem Header="最大化连接"
                                           Click="OnSessionMenuConnectMaximized"
                                           ToolTip="连接后直接进入最大化布局（隐藏侧栏、状态栏、标签栏）" />
+                                <MenuItem Header="测试连通性"
+                                          Click="OnSessionMenuTest"
+                                          ToolTip="完整走一遍：本机 → 隧道 → 代理 → 远程主机，只有 RDP 服务真的回应才算通；延时是客户端到远程主机的往返时延" />
                                 <MenuItem Header="编辑"
                                           Click="OnSessionMenuEdit"
                                           ToolTip="在「配置」标签页里打开这台主机的设置" />
-                                <MenuItem Header="连通性测试"
-                                          Click="OnSessionMenuTest"
-                                          ToolTip="完整走一遍：本机 → 隧道 → 代理 → 远程主机，只有 RDP 服务真的回应才算通；延时是客户端到远程主机的往返时延" />
                                 <Separator />
                                 <MenuItem Header="复制"
                                           Click="OnSessionMenuDuplicate"

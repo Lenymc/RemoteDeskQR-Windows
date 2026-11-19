@@ -71,7 +71,7 @@
                                     <MenuItem Header="最大化连接" Click="OnMenuConnectMaximized" />
                                     <Separator />
                                     <MenuItem Header="测试连通性" Click="OnMenuTest"
-                                              ToolTip="只探「本机 → 代理 → 目标 3389」的通路，不发起 RDP 连接" />
+                                              ToolTip="完整走一遍：本机 → 隧道 → 代理 → 远程主机，只有 RDP 服务真的回应才算通；延时是客户端到远程主机的往返时延" />
                                     <MenuItem Header="编辑" Click="OnMenuEdit"
                                               ToolTip="在「配置」标签页里打开这台主机的设置" />
                                     <Separator />
