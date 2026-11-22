@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -2030,6 +2031,7 @@ public partial class App : Application
             var report = new StringBuilder();
             report.AppendLine("XAML_LOAD=ok");
             report.AppendLine($"BINDING_ERRORS={count}");
+            report.AppendLine($"GLOBALIZATION={DescribeGlobalizationMode()}");
             report.AppendLine($"SCREENSHOT={screenshotNote}");
             if (count > 0)
             {
@@ -2098,6 +2100,37 @@ public partial class App : Application
         {
             return $"failed: {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// 自检用：确认部署目录的 runtimeconfig.json 真的带着 UseNls 开关（Issue #1 的 ICU 启动崩溃就走这条），
+    /// 顺带打出当前文化，用来确认改用 NLS 后中文环境没受影响。
+    /// </summary>
+    private static string DescribeGlobalizationMode()
+    {
+        string mode;
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "RemoteDeskQR.runtimeconfig.json");
+            if (!File.Exists(path))
+            {
+                mode = "no-runtimeconfig";
+            }
+            else if (File.ReadAllText(path).Contains("\"System.Globalization.UseNls\": true", StringComparison.Ordinal))
+            {
+                mode = "UseNls";
+            }
+            else
+            {
+                mode = "not-set";
+            }
+        }
+        catch (Exception ex)
+        {
+            mode = "error:" + ex.GetType().Name;
+        }
+
+        return $"{mode}|culture={CultureInfo.CurrentCulture.Name}|ui={CultureInfo.CurrentUICulture.Name}";
     }
 
     private static void TryWrite(string path, string content)

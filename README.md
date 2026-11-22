@@ -212,6 +212,7 @@ Windows 整个 `127.0.0.0/8` 都是回环地址，所以每条连接都能有自
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 双击后进程立刻退出（窗口不出现），报 `Failed to load app-local ICU: icuuc72.dll` 或 `UErrorCode: 2` | 全球化后端走了 ICU：系统自带的 `icu.dll` 是 64.2（.NET 10 要求的版本更高），或 app-local 三件套缺 `icudt72.dll`，或机器上设了 `DOTNET_SYSTEM_GLOBALIZATION_APPLOCALICU` 与本机 DLL 版本冲突 | v1.11.22a 起改用 Windows 原生 NLS，零 `icu*.dll` 依赖。自行维护分支请在 csproj 里加 `<RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />`；成因与判定见 [docs/FAQ-ICU-Globalization.md](docs/FAQ-ICU-Globalization.md) |
 | 测试连通性报 407 | 代理要认证，或账号密码错 | 核对代理账号；若代理是 NTLM 认证，客户端不支持 |
 | 测试连通性报 403 | 代理策略禁止 CONNECT 该端口 | 代理侧放行 3389 |
 | 测试连通性报 502 / 504 | 代理连不到目标 | 目标地址/端口错，或目标在代理侧不可达 |

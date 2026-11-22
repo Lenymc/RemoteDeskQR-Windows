@@ -19,6 +19,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- .NET 5+ 在 Windows 上默认走 ICU：要么用系统 icu.dll（Win10 自带的 64.2 太旧，.NET 10
+         会以 UErrorCode 2 失败），要么随包带 icuuc72/icuin72/icudt72 三件套（缺一个就崩，
+         且报错永远指向 icuuc72）。这里改用 Windows 原生 NLS，彻底不依赖任何 icu*.dll，
+         也不受用户级 DOTNET_SYSTEM_GLOBALIZATION_APPLOCALICU 影响；中文显示与排序不受影响。
+         对应 Issue #1，说明见 docs/FAQ-ICU-Globalization.md，别再删掉这条。 -->
+    <RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- WinForms 会带来 System.Windows.Forms / System.Drawing 的隐式 using，
          与 WPF 的 Application/Button/TabControl 等类型撞名，这里去掉隐式引入，
          需要的地方显式写 using 或全限定名。 -->
