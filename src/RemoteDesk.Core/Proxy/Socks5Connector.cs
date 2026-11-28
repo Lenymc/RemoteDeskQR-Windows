@@ -5,8 +5,8 @@ using System.Text;
 namespace RemoteDesk.Core.Proxy;
 
 /// <summary>
-/// SOCKS5（RFC 1928）。支持无认证与用户名/密码认证（RFC 1929），
-/// 并可按配置决定域名由本地解析还是交给代理解析（RemoteDns）。
+/// SOCKS5（RFC 1928）。支持无认证与用户名/密码认证（RFC 1929）。
+/// 目标域名一律以域名形式交给代理去解析（远端 DNS）—— 内网目标本机往往解析不到，交给代理最稳。
 /// 不实现 UDP ASSOCIATE —— RDP 的 UDP 传输层在隧道里跑不通，mstsc 会自动回退 TCP，只是少量延迟优化失效。
 /// </summary>
 public sealed class Socks5Connector : IProxyConnector
@@ -20,11 +20,10 @@ public sealed class Socks5Connector : IProxyConnector
     private readonly int _proxyPort;
     private readonly string _userName;
     private readonly string _password;
-    private readonly bool _remoteDns;
     private readonly int _timeoutSeconds;
 
     public Socks5Connector(string proxyHost, int proxyPort, string? userName, string? password,
-        bool remoteDns = true, int timeoutSeconds = 15)
+        int timeoutSeconds = 15)
     {
         if (string.IsNullOrWhiteSpace(proxyHost))
         {
@@ -40,7 +39,6 @@ public sealed class Socks5Connector : IProxyConnector
         _proxyPort = proxyPort;
         _userName = userName ?? string.Empty;
         _password = password ?? string.Empty;
-        _remoteDns = remoteDns;
         _timeoutSeconds = Math.Clamp(timeoutSeconds, 3, 120);
     }
 
@@ -174,32 +172,8 @@ public sealed class Socks5Connector : IProxyConnector
     {
         byte[] addressField;
 
-        var isIpLiteral = IPAddress.TryParse(host, out var parsedIp);
-
-        if (!isIpLiteral && !_remoteDns)
-        {
-            // 本地解析成 IP 再交给代理
-            IPAddress[] addresses;
-            try
-            {
-                addresses = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is SocketException or ArgumentException)
-            {
-                throw new ProxyException($"本地无法解析 {host}：{ex.Message}。可勾选「由代理解析域名」改用远端 DNS", ex);
-            }
-
-            parsedIp = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
-                       ?? addresses.FirstOrDefault();
-            if (parsedIp is null)
-            {
-                throw new ProxyException($"本地解析 {host} 没有得到任何地址");
-            }
-
-            isIpLiteral = true;
-        }
-
-        if (isIpLiteral && parsedIp is not null)
+        // 域名原样放进 ATYP=0x03 交给代理解析 —— 不在本地做 DNS，本机解析不到的内网目标也能连
+        if (IPAddress.TryParse(host, out var parsedIp))
         {
             var bytes = parsedIp.GetAddressBytes();
             var atyp = parsedIp.AddressFamily == AddressFamily.InterNetworkV6 ? (byte)0x04 : (byte)0x01;

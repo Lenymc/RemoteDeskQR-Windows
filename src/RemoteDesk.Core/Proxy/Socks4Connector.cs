@@ -6,7 +6,7 @@ namespace RemoteDesk.Core.Proxy;
 
 /// <summary>
 /// SOCKS4 / SOCKS4a。仅支持 IPv4 与 USERID 认证（这是协议本身的限制，没有密码字段）。
-/// 目标为域名时使用 SOCKS4a 扩展（DSTIP=0.0.0.1 后跟域名），由代理解析。
+/// 目标为域名时一律走 SOCKS4a 扩展（DSTIP=0.0.0.1 后跟域名），由代理侧解析，不在本地做 DNS。
 /// </summary>
 public sealed class Socks4Connector : IProxyConnector
 {
@@ -16,11 +16,9 @@ public sealed class Socks4Connector : IProxyConnector
     private readonly string _proxyHost;
     private readonly int _proxyPort;
     private readonly string _userId;
-    private readonly bool _remoteDns;
     private readonly int _timeoutSeconds;
 
-    public Socks4Connector(string proxyHost, int proxyPort, string? userId, bool remoteDns = true,
-        int timeoutSeconds = 15)
+    public Socks4Connector(string proxyHost, int proxyPort, string? userId, int timeoutSeconds = 15)
     {
         if (string.IsNullOrWhiteSpace(proxyHost))
         {
@@ -35,7 +33,6 @@ public sealed class Socks4Connector : IProxyConnector
         _proxyHost = EndpointUtil.StripBrackets(proxyHost);
         _proxyPort = proxyPort;
         _userId = userId ?? string.Empty;
-        _remoteDns = remoteDns;
         _timeoutSeconds = Math.Clamp(timeoutSeconds, 3, 120);
     }
 
@@ -74,31 +71,11 @@ public sealed class Socks4Connector : IProxyConnector
             {
                 ipBytes = ip!.GetAddressBytes();
             }
-            else if (_remoteDns)
-            {
-                // SOCKS4a：0.0.0.1 表示「地址以域名形式跟在后面」
-                ipBytes = new byte[] { 0, 0, 0, 1 };
-                remoteHostName = host;
-            }
             else
             {
-                IPAddress[] addresses;
-                try
-                {
-                    addresses = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is SocketException or ArgumentException)
-                {
-                    throw new ProxyException($"本地无法解析 {host}：{ex.Message}", ex);
-                }
-
-                var v4 = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
-                if (v4 is null)
-                {
-                    throw new ProxyException($"本地解析 {host} 没有得到 IPv4 地址，SOCKS4 不支持 IPv6");
-                }
-
-                ipBytes = v4.GetAddressBytes();
+                // SOCKS4a：0.0.0.1 表示「地址以域名形式跟在后面」，由代理侧解析
+                ipBytes = new byte[] { 0, 0, 0, 1 };
+                remoteHostName = host;
             }
 
             var userIdBytes = Encoding.UTF8.GetBytes(_userId);

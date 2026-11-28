@@ -23,6 +23,7 @@ public sealed class ConnectionProfile : ObservableObject
     private ProxySettings _proxy = new();
     private RdpOptions _options = new();
     private bool _useGlobalProxy;
+    private string _globalProxyId = string.Empty;
 
     /// <summary>本连接是否有活动会话。仅用于界面状态点，不参与序列化。</summary>
     [JsonIgnore]
@@ -257,10 +258,25 @@ public sealed class ConnectionProfile : ObservableObject
         }
     }
 
-    /// <summary>实际用于建链的代理：勾了「使用全局代理」就取全局配置，否则取本条的。</summary>
+    /// <summary>
+    /// 用哪一条全局代理（ProxySettings.Id）。空串 = 老配置或没选过，按「全局代理列表的第一个」走。
+    /// </summary>
+    public string GlobalProxyId
+    {
+        get => _globalProxyId;
+        set
+        {
+            if (Set(ref _globalProxyId, value ?? string.Empty))
+            {
+                Raise(nameof(ProxySummary));
+            }
+        }
+    }
+
+    /// <summary>实际用于建链的代理：勾了「使用全局代理」就按 Id 取全局列表里的那条，否则取本条的。</summary>
     [JsonIgnore]
-    public ProxySettings EffectiveProxy => UseGlobalProxy && ProxySettings.GlobalFallback is { } global
-        ? global
+    public ProxySettings EffectiveProxy => UseGlobalProxy
+        ? ProxySettings.FindGlobal(_globalProxyId) ?? _proxy
         : _proxy;
 
     public RdpOptions Options
@@ -280,9 +296,11 @@ public sealed class ConnectionProfile : ObservableObject
 
     [JsonIgnore]
     public string ProxySummary => UseGlobalProxy
-        ? ProxySettings.GlobalFallback is { } g && g.IsProxyEnabled
-            ? $"全局 {g.Summary}"
-            : "全局代理（未启用，直连）"
+        ? ProxySettings.FindGlobal(_globalProxyId) is { } g
+            ? g.IsProxyEnabled
+                ? $"{g.DisplayName}（{g.Summary}）"
+                : $"{g.DisplayName}（未启用，直连）"
+            : "全局代理（未配置）"
         : Proxy.Summary;
 
     /// <summary>反序列化后调用，补全集合内的默认值并刷新派生属性。</summary>
@@ -303,6 +321,53 @@ public sealed class ConnectionProfile : ObservableObject
     /// <summary>全局代理配置变了：走全局代理的主机摘要要跟着刷新。</summary>
     public void RefreshProxySummary() => Raise(nameof(ProxySummary));
 
+    /// <summary>
+    /// 值快照：进配置页时留一份，点「取消」时用它把表单恢复原样。
+    /// Id 与回环地址照样复制 —— 恢复时不能换身份，否则会话、凭据都对不上。
+    /// </summary>
+    public ConnectionProfile Snapshot() => new()
+    {
+        Id = Id,
+        Name = Name,
+        Host = Host,
+        Port = Port,
+        UserName = UserName,
+        Domain = Domain,
+        Password = Password,
+        Note = Note,
+        LoopbackAddress = LoopbackAddress,
+        SavePasswordToCredentialStore = SavePasswordToCredentialStore,
+        CardColor = CardColor,
+        Proxy = Proxy.Clone(),
+        Options = Options.Clone(),
+        UseGlobalProxy = UseGlobalProxy,
+        GlobalProxyId = GlobalProxyId
+    };
+
+    /// <summary>用快照覆盖自身的可编辑字段（Id 与回环地址保持当前值），供「取消」丢弃未保存的修改。</summary>
+    public void RestoreFrom(ConnectionProfile snapshot)
+    {
+        if (ReferenceEquals(this, snapshot))
+        {
+            return;
+        }
+
+        Name = snapshot.Name;
+        Host = snapshot.Host;
+        Port = snapshot.Port;
+        UserName = snapshot.UserName;
+        Domain = snapshot.Domain;
+        Password = snapshot.Password;
+        Note = snapshot.Note;
+        LoopbackAddress = snapshot.LoopbackAddress;
+        SavePasswordToCredentialStore = snapshot.SavePasswordToCredentialStore;
+        CardColor = snapshot.CardColor;
+        Proxy = snapshot.Proxy.Clone();
+        Options = snapshot.Options.Clone();
+        UseGlobalProxy = snapshot.UseGlobalProxy;
+        GlobalProxyId = snapshot.GlobalProxyId;
+    }
+
     public ConnectionProfile CloneAsNew(string newName)
     {
         var copy = new ConnectionProfile
@@ -319,6 +384,7 @@ public sealed class ConnectionProfile : ObservableObject
             CardColor = CardColor,
             Proxy = Proxy.Clone(),
             UseGlobalProxy = UseGlobalProxy,
+            GlobalProxyId = GlobalProxyId,
             Options = Options.Clone()
         };
         return copy;

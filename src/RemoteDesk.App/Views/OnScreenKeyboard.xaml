@@ -1,0 +1,52 @@
+<UserControl x:Class="RemoteDesk.App.Views.OnScreenKeyboard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Microsoft YaHei UI, Segoe UI"
+             TextOptions.TextFormattingMode="Display"
+             Height="262" ClipToBounds="True">
+
+    <!-- 从 Android 版 OnScreenKeyboard 平移过来的六行紧凑键盘：
+         顶部 14px 高的把手条用来整体移动键盘（鼠标移上去是四向箭头），
+         把手中间那条 36x2 的细条仍是高度拖动热区（上下箭头）。
+         键面配色与字号比例同样沿用 Android 版（浅底、#B6C3D6 描边、按住变蓝）。
+         宿主是 KeyboardWindow（独立悬浮窗口），所以四边都是圆角带描边。 -->
+    <Border x:Name="Shell" Background="#F7F8F9FC" CornerRadius="8"
+            BorderBrush="#B6C3D6" BorderThickness="1">
+        <Grid Margin="8,2,8,8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="14" />
+                <RowDefinition Height="0.8*" />
+                <RowDefinition Height="1*" />
+                <RowDefinition Height="1*" />
+                <RowDefinition Height="1*" />
+                <RowDefinition Height="1*" />
+                <RowDefinition Height="1*" />
+            </Grid.RowDefinitions>
+
+            <Grid x:Name="HandleRow" Grid.Row="0" Background="Transparent" Cursor="SizeAll"
+                  MouseLeftButtonDown="OnMoveMouseDown"
+                  MouseMove="OnMoveMouseMove"
+                  MouseLeftButtonUp="OnMoveMouseLeftUp"
+                  ToolTip="拖动可移动键盘位置；中间细条上下拖动改高度">
+                <Border x:Name="GripHit" Width="52" Height="14" Background="Transparent"
+                        Cursor="SizeNS" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        MouseLeftButtonDown="OnHandleMouseDown"
+                        MouseMove="OnHandleMouseMove"
+                        MouseLeftButtonUp="OnHandleMouseLeftUp"
+                        MouseLeave="OnHandleMouseLeave"
+                        ToolTip="上下拖动调整键盘高度（松手后记住）">
+                    <Border x:Name="Grip" Width="36" Height="2" CornerRadius="1"
+                            Background="#B6C3D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </Grid>
+
+            <!-- 功能键行与主键区拉开一点距离（Android 里是 6dp 的 bottomMargin） -->
+            <Grid x:Name="Row0" Grid.Row="1" Margin="0,0,0,3" />
+            <Grid x:Name="Row1" Grid.Row="2" />
+            <Grid x:Name="Row2" Grid.Row="3" />
+            <Grid x:Name="Row3" Grid.Row="4" />
+            <Grid x:Name="Row4" Grid.Row="5" />
+            <Grid x:Name="Row5" Grid.Row="6" />
+        </Grid>
+    </Border>
+</UserControl>

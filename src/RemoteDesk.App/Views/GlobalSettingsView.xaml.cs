@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using RemoteDesk.Core.Models;
 
 namespace RemoteDesk.App.Views;
 
@@ -10,6 +11,7 @@ internal sealed class HotkeysChangedEventArgs : EventArgs
 {
     public HotkeyBinding? Minimize { get; init; }
     public HotkeyBinding? Escape { get; init; }
+    public HotkeyBinding? CycleHost { get; init; }
 }
 
 /// <summary>手势下拉项：Value 存进 ui.json，Label 只给用户看。</summary>
@@ -17,7 +19,7 @@ internal sealed record GestureOption(BubbleAction Value, string Label);
 
 /// <summary>
 /// 全局设置页（标签页，不再弹窗）：全局代理、悬浮气泡（大小 / 边框颜色 / 手势 / 悬停时长）、全局快捷键。
-/// 全局代理直接绑定 UiState.GlobalProxy（Property 改变即落盘，主窗口已挂监听）；
+/// 全局代理直接绑定 UiState.GlobalProxies 里选中的那一条（Property 改变即落盘，主窗口已挂监听）；
 /// 气泡大小、边框颜色、快捷键变化通过事件交给主窗口即时应用。
 /// 快捷键录制走 PreviewKeyDown——按键在控件层面先被截住，不会漏给里面的输入控件。
 /// </summary>
@@ -55,10 +57,18 @@ internal partial class GlobalSettingsView : UserControl
     private readonly UiState _state;
     private HotkeyBinding? _minimize;
     private HotkeyBinding? _escape;
+    private HotkeyBinding? _cycleHost;
     private Button? _capturing;
     private bool _loadingSizes;
     private bool _loadingGestures;
     private bool _loadingOpacity;
+    private bool _syncingProxyPassword;
+
+    /// <summary>全局代理标签里当前选中的那一条（表单绑它）。</summary>
+    private ProxySettings _selectedProxy = new();
+
+    /// <summary>正在监听 Name 变化的那条代理（换选中项时换订阅）。</summary>
+    private ProxySettings? _nameWatched;
 
     /// <summary>开始录制快捷键：主窗口要先撤掉已注册热键，否则系统把组合键吞掉录不到。</summary>
     public event EventHandler? CaptureStarted;
@@ -78,8 +88,14 @@ internal partial class GlobalSettingsView : UserControl
     /// <summary>透明度滑杆改动（传出透明程度 0 ~ 0.9），与气泡菜单共用一份配置。</summary>
     public event EventHandler<double>? BubbleOpacityChosen;
 
+    /// <summary>全局代理增删（列表结构变了）：主窗口要重新挂监听、落盘，并刷新主机的只读展示。</summary>
+    public event EventHandler? GlobalProxiesChanged;
+
     /// <summary>点了「保存」：落盘并关闭设置标签回主页（对齐 Android 版）。</summary>
     public event EventHandler? SaveRequested;
+
+    /// <summary>点了「取消」：不落盘直接关页回主页（已即时生效的改动保留）。</summary>
+    public event EventHandler? CancelRequested;
 
     public GlobalSettingsView(ViewModels.MainViewModel vm, UiState state)
     {
@@ -87,13 +103,13 @@ internal partial class GlobalSettingsView : UserControl
 
         _state = state;
 
-        // 代理表单直接绑全局代理对象：改一处 = 改 UiState，落盘由主窗口的 PropertyChanged 监听完成
-        ProxyForm.DataContext = state.GlobalProxy;
+        // 代理表单绑「当前选中的那一条」全局代理：改一处 = 改 UiState，落盘由主窗口的监听完成
         ProxyTypeBox.ItemsSource = vm.ProxyTypeOptions;
-        ProxyPasswordBox.Password = state.GlobalProxy.Password;
+        BuildProxyTabs();
 
         _minimize = HotkeyBinding.Parse(state.MinimizeHotkey);
         _escape = HotkeyBinding.Parse(state.EscapeHotkey);
+        _cycleHost = HotkeyBinding.Parse(state.CycleHostHotkey);
         RefreshHotkeyButtons();
 
         BuildBorderSwatches();
@@ -111,6 +127,9 @@ internal partial class GlobalSettingsView : UserControl
         LoadGestureSettings();
         SyncOpacity(state.BubbleOpacity);
     }
+
+    /// <summary>自检用：滚到底，好把快捷键区拍进截图。</summary>
+    internal void ScrollToEndForTest() => SettingsScroll.ScrollToEnd();
 
     // ================= 气泡透明度 =================
 
@@ -405,12 +424,210 @@ internal partial class GlobalSettingsView : UserControl
         }
     }
 
-    // ================= 全局代理 =================
+    // ================= 全局代理（多条） =================
+
+    /// <summary>按 UiState.GlobalProxies 重建「全局代理 1 / 2 …＋」标签行，并把表单绑到选中项。</summary>
+    private void BuildProxyTabs()
+    {
+        var list = _state.GlobalProxies;
+        if (list.Count == 0)
+        {
+            list.Add(new ProxySettings());
+        }
+
+        if (!list.Contains(_selectedProxy))
+        {
+            _selectedProxy = list[0];
+        }
+
+        ProxyTabs.Children.Clear();
+        _proxyTabLabels.Clear();
+
+        for (var i = 0; i < list.Count; i++)
+        {
+            ProxyTabs.Children.Add(MakeProxyTab(list[i]));
+        }
+
+        ProxyTabs.Children.Add(MakeAddProxyButton());
+        BindProxyForm(_selectedProxy);
+    }
+
+    /// <summary>标签上的文字控件，按代理记下来：改了名称要就地刷新，不必整行重建。</summary>
+    private readonly Dictionary<ProxySettings, TextBlock> _proxyTabLabels = new();
+
+    /// <summary>一条代理的标签：选中态高亮；选中的那条右侧多一个「✕」用来删除。</summary>
+    private Border MakeProxyTab(ProxySettings proxy)
+    {
+        var selected = ReferenceEquals(proxy, _selectedProxy);
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+
+        var label = new TextBlock
+        {
+            // 自定义名称优先，留空才显示「全局代理 N」
+            Text = proxy.DisplayName,
+            FontSize = 12.5,
+            MaxWidth = 160,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = selected
+                ? (Brush)FindResource("AccentDarkBrush")
+                : (Brush)FindResource("TextBrush")
+        };
+
+        _proxyTabLabels[proxy] = label;
+        content.Children.Add(label);
+
+        if (selected)
+        {
+            var remove = new TextBlock
+            {
+                Text = "✕",
+                FontSize = 11,
+                Margin = new Thickness(8, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = DeleteProxyTip,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("SubTextBrush")
+            };
+            remove.MouseEnter += (_, _) => remove.Foreground = (Brush)FindResource("DangerBrush");
+            remove.MouseLeave += (_, _) => remove.Foreground = (Brush)FindResource("SubTextBrush");
+            remove.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;   // 别让外层的「选中」再处理一次
+                RemoveProxy(proxy);
+            };
+            content.Children.Add(remove);
+        }
+
+        var border = new Border
+        {
+            Child = content,
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 6, 6),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            Background = new SolidColorBrush(selected
+                ? Color.FromRgb(0xE8, 0xF0, 0xFE)
+                : Color.FromRgb(0xF7, 0xF9, 0xFC)),
+            BorderBrush = selected
+                ? (Brush)FindResource("AccentBrush")
+                : (Brush)FindResource("LineBrush"),
+            ToolTip = proxy.Summary
+        };
+
+        border.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (!ReferenceEquals(proxy, _selectedProxy))
+            {
+                _selectedProxy = proxy;
+                BuildProxyTabs();
+            }
+        };
+
+        return border;
+    }
+
+    private const string DeleteProxyTip = "删除这条全局代理";
+
+    private Button MakeAddProxyButton()
+    {
+        var add = new Button
+        {
+            Content = "＋",
+            Style = (Style)FindResource("SecondaryButton"),
+            Padding = new Thickness(9, 2, 9, 2),
+            Margin = new Thickness(0, 0, 0, 6),
+            FontSize = 13,
+            ToolTip = "增加一条全局代理"
+        };
+        add.Click += OnAddProxyClick;
+        return add;
+    }
+
+    private void OnAddProxyClick(object sender, RoutedEventArgs e)
+    {
+        var proxy = new ProxySettings();
+        _state.GlobalProxies.Add(proxy);
+        _selectedProxy = proxy;
+        BuildProxyTabs();
+        GlobalProxiesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>删除当前这条：至少保留一条（删光了就补一条空的），选中项顺移到相邻的一条。</summary>
+    private void RemoveProxy(ProxySettings proxy)
+    {
+        var list = _state.GlobalProxies;
+        var index = list.IndexOf(proxy);
+        if (index < 0)
+        {
+            return;
+        }
+
+        list.RemoveAt(index);
+
+        if (list.Count == 0)
+        {
+            list.Add(new ProxySettings());
+        }
+
+        _selectedProxy = list[Math.Min(index, list.Count - 1)];
+        BuildProxyTabs();
+        GlobalProxiesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>把表单绑到选中的那条代理（密码框不走绑定，手动灌一次）。</summary>
+    private void BindProxyForm(ProxySettings proxy)
+    {
+        ProxyForm.DataContext = proxy;
+
+        // 名称是即时输入的：标签上的文字要跟着变，不用等切页
+        if (!ReferenceEquals(_nameWatched, proxy))
+        {
+            if (_nameWatched is not null)
+            {
+                _nameWatched.PropertyChanged -= OnProxyNameChanged;
+            }
+
+            _nameWatched = proxy;
+            proxy.PropertyChanged += OnProxyNameChanged;
+        }
+
+        _syncingProxyPassword = true;
+        try
+        {
+            ProxyPasswordBox.Password = proxy.Password;
+        }
+        finally
+        {
+            _syncingProxyPassword = false;
+        }
+    }
 
     private void OnProxyPasswordChanged(object sender, RoutedEventArgs e)
     {
-        // PasswordBox 不走双向绑定，直接把明文写进全局代理对象（落盘时由 DPAPI 加密）
-        _state.GlobalProxy.Password = ProxyPasswordBox.Password;
+        if (_syncingProxyPassword)
+        {
+            return;
+        }
+
+        // PasswordBox 不走双向绑定，直接把明文写进选中的代理对象（落盘时由 DPAPI 加密）
+        _selectedProxy.Password = ProxyPasswordBox.Password;
+    }
+
+    /// <summary>名称边输边生效：标签文字就地刷新（重建整行会让输入框丢焦点）。</summary>
+    private void OnProxyNameChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ProxySettings.Name) || sender is not ProxySettings proxy)
+        {
+            return;
+        }
+
+        if (_proxyTabLabels.TryGetValue(proxy, out var label))
+        {
+            label.Text = proxy.DisplayName;
+        }
     }
 
     // ================= 快捷键录制 =================
@@ -429,6 +646,8 @@ internal partial class GlobalSettingsView : UserControl
     private void OnCaptureMinimizeClick(object sender, RoutedEventArgs e) => BeginCapture(MinimizeHotkeyButton);
 
     private void OnCaptureEscapeClick(object sender, RoutedEventArgs e) => BeginCapture(EscapeHotkeyButton);
+
+    private void OnCaptureCycleHostClick(object sender, RoutedEventArgs e) => BeginCapture(CycleHostHotkeyButton);
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
@@ -486,9 +705,13 @@ internal partial class GlobalSettingsView : UserControl
         {
             _minimize = binding;
         }
-        else
+        else if (ReferenceEquals(target, EscapeHotkeyButton))
         {
             _escape = binding;
+        }
+        else
+        {
+            _cycleHost = binding;
         }
     }
 
@@ -496,10 +719,16 @@ internal partial class GlobalSettingsView : UserControl
     {
         MinimizeHotkeyButton.Content = _minimize?.ToString() ?? "未设置";
         EscapeHotkeyButton.Content = _escape?.ToString() ?? "未设置";
+        CycleHostHotkeyButton.Content = _cycleHost?.ToString() ?? "未设置";
     }
 
     private void RaiseHotkeys() =>
-        HotkeysChosen?.Invoke(this, new HotkeysChangedEventArgs { Minimize = _minimize, Escape = _escape });
+        HotkeysChosen?.Invoke(this, new HotkeysChangedEventArgs
+        {
+            Minimize = _minimize,
+            Escape = _escape,
+            CycleHost = _cycleHost
+        });
 
     private void OnClearMinimizeClick(object sender, RoutedEventArgs e)
     {
@@ -515,12 +744,22 @@ internal partial class GlobalSettingsView : UserControl
         RaiseHotkeys();
     }
 
+    private void OnClearCycleHostClick(object sender, RoutedEventArgs e)
+    {
+        _cycleHost = null;
+        RefreshHotkeyButtons();
+        RaiseHotkeys();
+    }
+
     private void OnSaveClick(object sender, RoutedEventArgs e) => SaveRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnCancelClick(object sender, RoutedEventArgs e) => CancelRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnResetDefaultsClick(object sender, RoutedEventArgs e)
     {
         _minimize = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultMinimizeHotkey);
         _escape = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultEscapeHotkey);
+        _cycleHost = HotkeyBinding.Parse(RemoteDesk.App.UiState.DefaultCycleHostHotkey);
         RefreshHotkeyButtons();
         RaiseHotkeys();
     }

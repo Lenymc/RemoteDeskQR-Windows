@@ -1,13 +1,5 @@
 # RemoteDeskQR — 支持 HTTP / SOCKS 代理、桌面内嵌显示的远程桌面客户端
 
-<p>
-  <a href="https://github.com/Lenymc/RemoteDeskQR-Windows/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Lenymc/RemoteDeskQR-Windows?label=release&color=2ea043"></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-0078d4">
-  <img alt=".NET" src="https://img.shields.io/badge/.NET-10-512bd4">
-  <a href="https://github.com/Lenymc/RemoteDeskQR-Windows/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/Lenymc/RemoteDeskQR-Windows"></a>
-  <a href="https://github.com/Lenymc/RemoteDeskQR-Windows/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Lenymc/RemoteDeskQR-Windows?style=social"></a>
-</p>
-
 一款支持 HTTP / SOCKS 代理的 Windows 远程桌面客户端，功能对标系统自带的「远程桌面连接（mstsc）」，区别有两点：
 
 1. **可以配置 HTTP / SOCKS 代理，通过代理访问内网远程主机**——这是原生 mstsc 做不到的；

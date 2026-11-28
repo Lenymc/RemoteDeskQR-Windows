@@ -91,31 +91,31 @@ internal static class Program
             }
         });
 
-        await Test("SOCKS5（RemoteDns=true）域名交给代理，ATYP 应为 3", async () =>
+        await Test("SOCKS5 域名原样交给代理（ATYP 应为 3）", async () =>
         {
             await using var echo = new EchoServer();
             await using var proxy = new Socks5ProxyMock();
-            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null, remoteDns: true);
+            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null);
             await using var conn = await connector.ConnectAsync("localhost", echo.Port, Ct(5));
             Assert(proxy.LastAtyp == 0x03, $"域名的 ATYP 应为 3，实际 {proxy.LastAtyp}");
             Assert(proxy.LastHost == "localhost", $"代理收到的域名不对：{proxy.LastHost}");
             Assert(await EchoRoundTripAsync(conn.Stream, Ct(5)), "回显内容不一致");
         });
 
-        await Test("SOCKS5（RemoteDns=false）本地解析，ATYP 应为 1", async () =>
+        await Test("SOCKS5 IP 字面量走 ATYP=1，不经代理解析", async () =>
         {
             await using var echo = new EchoServer();
             await using var proxy = new Socks5ProxyMock();
-            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null, remoteDns: false);
-            await using var conn = await connector.ConnectAsync("localhost", echo.Port, Ct(5));
-            Assert(proxy.LastAtyp == 0x01, $"本地解析后 ATYP 应为 1，实际 {proxy.LastAtyp}");
+            var connector = new Socks5Connector("127.0.0.1", proxy.Port, null, null);
+            await using var conn = await connector.ConnectAsync("127.0.0.1", echo.Port, Ct(5));
+            Assert(proxy.LastAtyp == 0x01, $"IP 字面量的 ATYP 应为 1，实际 {proxy.LastAtyp}");
         });
 
         await Test("SOCKS4a（域名）建立隧道并回显", async () =>
         {
             await using var echo = new EchoServer();
             await using var proxy = new Socks4ProxyMock();
-            var connector = new Socks4Connector("127.0.0.1", proxy.Port, "testuser", remoteDns: true);
+            var connector = new Socks4Connector("127.0.0.1", proxy.Port, "testuser");
             await using var conn = await connector.ConnectAsync("localhost", echo.Port, Ct(5));
             Assert(proxy.LastHost == "localhost", $"SOCKS4a 应把域名传给代理，实际 {proxy.LastHost}");
             Assert(proxy.LastUserId == "testuser", $"USERID 不对：{proxy.LastUserId}");
@@ -131,8 +131,7 @@ internal static class Program
             {
                 Type = ProxyType.Socks5,
                 Host = "127.0.0.1",
-                Port = proxy.Port,
-                RemoteDns = true
+                Port = proxy.Port
             };
 
             var connector = ProxyConnectorFactory.Create(settings);
@@ -214,6 +213,113 @@ internal static class Program
             var result = await ConnectivityTester.TestAsync(settings, "127.0.0.1", 1, Ct(8));
             Assert(!result.Success, "对关闭端口居然探测成功");
             Assert(result.Message.Length > 0, "没有错误说明");
+        });
+
+        await Test("端到端探测：RDP 服务回应握手才算通，延时是往返时间", async () =>
+        {
+            var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var fakePort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+            var server = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+
+                // 先收下 19 字节的 X.224 连接请求
+                var request = new byte[19];
+                var got = 0;
+                while (got < request.Length)
+                {
+                    var read = await stream.ReadAsync(request.AsMemory(got));
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    got += read;
+                }
+
+                // 回 X.224 Connection Confirm + RDP_NEG_RSP（选 SSL）
+                var response = new byte[]
+                {
+                    0x03, 0x00, 0x00, 0x13,
+                    0x0E, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00,
+                    0x02, 0x00, 0x08, 0x00,
+                    0x01, 0x00, 0x00, 0x00
+                };
+                await stream.WriteAsync(response);
+                await stream.FlushAsync();
+                await Task.Delay(200);
+            });
+
+            var settings = new ProxySettings { Type = ProxyType.None, ConnectTimeoutSeconds = 3 };
+            var result = await ConnectivityTester.TestEndToEndAsync(settings, "127.0.0.1", fakePort, null, Ct(15));
+
+            listener.Stop();
+            await server;
+
+            Assert(result.Success, "RDP 服务已回应，应判为连通：" + result.Message);
+            Assert(result.RttMilliseconds is not null, "应给出往返时延");
+            Assert(result.SetupMilliseconds is not null, "应给出建链耗时");
+            Assert(result.Steps.Count >= 4, $"应有四个阶段的明细，实际 {result.Steps.Count} 条");
+            Assert(result.Message.Contains("全链路"), "结论应说明全链路可用：" + result.Message);
+        });
+
+        await Test("端到端探测：端口通但不回 RDP 握手时判失败", async () =>
+        {
+            var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var deadPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+            // 只接受连接、立刻关掉：模拟「端口开着但不是远程桌面」
+            var server = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                await Task.Delay(50);
+            });
+
+            var settings = new ProxySettings { Type = ProxyType.None, ConnectTimeoutSeconds = 3 };
+            var result = await ConnectivityTester.TestEndToEndAsync(settings, "127.0.0.1", deadPort, null, Ct(15));
+
+            listener.Stop();
+            await server;
+
+            Assert(!result.Success, "没有 RDP 回应时不该判成连通");
+            Assert(result.Message.Contains("没有回应"), "应指出是 RDP 服务没回应：" + result.Message);
+            Assert(result.RttMilliseconds is null, "失败时不该给时延");
+        });
+
+        await Test("全局代理名称：自定义优先，留空回退「全局代理 N」且能落盘", () =>
+        {
+            var first = new ProxySettings();
+            var second = new ProxySettings();
+            var previous = ProxySettings.GlobalProxies;
+            ProxySettings.GlobalProxies = new List<ProxySettings> { first, second };
+
+            try
+            {
+                Assert(first.DisplayName == "全局代理 1", $"未命名时应按序号显示，实际 {first.DisplayName}");
+
+                second.Name = "  办公网  ";
+                Assert(second.Name == "办公网", $"名称应去掉首尾空格，实际「{second.Name}」");
+                Assert(second.DisplayName == "办公网", $"有名称时应直接用名称，实际 {second.DisplayName}");
+
+                // 落盘往返：ui.json 里要能存下名称
+                var json = System.Text.Json.JsonSerializer.Serialize(second);
+                var restored = System.Text.Json.JsonSerializer.Deserialize<ProxySettings>(json)!;
+                Assert(restored.Name == "办公网", $"名称未正确落盘：{json}");
+                Assert(restored.DisplayName == "办公网", "反序列化后应保持自定义名称");
+
+                second.Name = "   ";
+                Assert(second.DisplayName == "全局代理 2", $"清空后应回退序号，实际 {second.DisplayName}");
+            }
+            finally
+            {
+                ProxySettings.GlobalProxies = previous;
+            }
+
+            return Task.CompletedTask;
         });
 
         await Test("回环地址池：分配不冲突，非法值被拒绝", () =>

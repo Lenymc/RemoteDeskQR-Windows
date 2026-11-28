@@ -71,6 +71,9 @@
                                 <MenuItem Header="最大化连接"
                                           Click="OnSessionMenuConnectMaximized"
                                           ToolTip="连接后直接进入最大化布局（隐藏侧栏、状态栏、标签栏）" />
+                                <MenuItem Header="测试连通性"
+                                          Click="OnSessionMenuTest"
+                                          ToolTip="完整走一遍连接链路，只有 RDP 服务真的回应才算通；延时是客户端到远程主机的往返时延" />
                                 <MenuItem Header="编辑"
                                           Click="OnSessionMenuEdit"
                                           ToolTip="在「配置」标签页里打开这台主机的设置" />
@@ -242,6 +245,10 @@
 
                 <!-- 会话操作 + 配置目录 -->
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="KeyboardButton" Content="键盘"
+                            Style="{StaticResource SecondaryButton}" Click="OnToggleKeyboardClick"
+                            Padding="10,3" FontSize="12" Margin="0,0,6,0"
+                            ToolTip="展开 / 收起屏幕键盘（移植自 Android 版的六行紧凑键盘，可拖顶部细条调高度）" />
                     <Button x:Name="ReconnectButton" Content="重新连接"
                             Style="{StaticResource SecondaryButton}" Click="OnReconnectClick"
                             IsEnabled="False" Padding="10,3" FontSize="12" Margin="0,0,6,0" />

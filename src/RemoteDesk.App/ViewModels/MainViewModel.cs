@@ -185,7 +185,6 @@ public sealed class MainViewModel : ObservableObject
                 Type = ProxyType.None,
                 Host = "127.0.0.1",
                 Port = 1080,
-                RemoteDns = true,
                 ConnectTimeoutSeconds = 15
             },
             Options = new RdpOptions()

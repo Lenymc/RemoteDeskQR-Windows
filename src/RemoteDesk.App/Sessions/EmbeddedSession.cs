@@ -131,6 +131,53 @@ public sealed class EmbeddedSession : IAsyncDisposable
         _ = WaitForControlAsync();
     }
 
+    /// <summary>
+    /// 掉线后原地重试：复用同一个控件和同一条隧道，既不新建标签页，也不切到前台。
+    /// 隧道对每条本地连接都会重新经代理拨号，所以原地 Connect() 在资源层面
+    /// 就是「重开一条通道」，与重建会话等价，但用户什么都不会看到。
+    /// 返回 false 表示没法原地重试（控件/隧道已失效），由调用方决定是否重建会话。
+    /// </summary>
+    public bool RetryConnect()
+    {
+        if (_tunnel is null || Host.Ocx is null || !Host.IsReady)
+        {
+            return false;
+        }
+
+        if (State is RemoteSessionState.Connected or RemoteSessionState.Connecting)
+        {
+            return false;
+        }
+
+        // 复位上一轮连接留下的状态：超时计时、进度日志、凭据框填充器
+        _watch.Stop();
+        StopCredentialFiller();
+        _connectIssued = false;
+        _wasConnected = false;
+        _progressTicks = 0;
+        _slowHintShown = false;
+        FailureDiagnostics = null;
+
+        State = RemoteSessionState.Connecting;
+        StatusText = "正在连接…";
+        StateChanged?.Invoke(this, EventArgs.Empty);
+
+        _ = ConfigureAndConnectSafelyAsync();
+        return true;
+    }
+
+    private async Task ConfigureAndConnectSafelyAsync()
+    {
+        try
+        {
+            await ConfigureAndConnectAsync();
+        }
+        catch (Exception ex)
+        {
+            Fail($"发起连接失败：{ex.Message}");
+        }
+    }
+
     private TaskCompletionSource<bool>? _connectGate;
 
     private void OnHostHandleCreated(object? sender, EventArgs e)
@@ -438,7 +485,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         if (!ComDyn.TrySet(ocx, "Server", tunnel.BindAddress))
         {
             throw new InvalidOperationException(
-                $"当前系统的远程桌面控件不支持设置 Server，无法指向本地隧道 {LocalEndpoint}。"
+                "当前系统的远程桌面控件不支持设置 Server，无法指向目标主机。"
                 + "请点「用系统远程桌面打开」改用系统自带 mstsc。");
         }
 
@@ -457,7 +504,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         if (portPath is null)
         {
             throw new InvalidOperationException(
-                $"当前系统的远程桌面控件不支持设置端口（RDPPort），无法指向本地隧道 {LocalEndpoint}。"
+                "当前系统的远程桌面控件不支持设置端口（RDPPort），无法指向目标主机。"
                 + "请点「用系统远程桌面打开」改用系统自带 mstsc。");
         }
 
@@ -766,13 +813,13 @@ public sealed class EmbeddedSession : IAsyncDisposable
         var from = _tunnel?.BytesFromTarget ?? 0;
 
         var detail = conns <= 0
-            ? $"本地隧道 {LocalEndpoint} 没有收到任何连接，说明远程桌面控件根本没有拨号"
-              + "（或拨到了默认 3389）。常见原因是该系统的 RDP 控件版本过旧、端口属性不受支持。"
+            ? "远程桌面控件根本没有拨号（或拨到了默认 3389）。"
+              + "常见原因是该系统的 RDP 控件版本过旧、端口属性不受支持。"
             : to <= 0
-                ? $"控件已连上本地隧道（{conns} 个连接）但没有发出数据，RDP 引擎没有启动握手。"
+                ? $"控件已发出连接（{conns} 个）但没有发出数据，RDP 引擎没有启动握手。"
                 : $"控件已发出 {to} 字节，{ConnectTimeoutSeconds} 秒内只收到 {from} 字节，远端未完成握手。";
 
-        return detail + "\n\n请点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效；"
+        return detail + "\n\n请点「用系统远程桌面打开」改用系统自带 mstsc 连接同一台主机；"
                + "也可把配置目录 logs 文件夹里的日志发回进一步排查。";
     }
 

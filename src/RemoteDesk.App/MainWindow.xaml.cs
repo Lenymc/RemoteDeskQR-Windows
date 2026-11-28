@@ -24,6 +24,9 @@ namespace RemoteDesk.App;
 
 public partial class MainWindow : Window
 {
+    /// <summary>标题栏显示的版本号，与发布 tag 保持一致。</summary>
+    private const string AppVersion = "v1.11.28i";
+
     private static readonly object ConfigTabKey = new();
 
     /// <summary>启动首页（九宫格）。不可关闭，永远排在第一个标签。</summary>
@@ -39,30 +42,29 @@ public partial class MainWindow : Window
     private ProfileEditor _editor = null!;
     private HomeView _home = null!;
     private Views.GlobalSettingsView? _settingsView;
-    private object _activeKey = ConfigTabKey;
+    // 启动就停在首页：不要再把「配置」页摆在最前面（第一台主机的表单）
+    private object _activeKey = HomeTabKey;
     private readonly UiState _uiState = UiState.Load();
+
+    /// <summary>进入配置页时留的值快照：「取消」用它把表单恢复原样。</summary>
+    private ConnectionProfile? _editSnapshot;
+
+    /// <summary>当前编辑的是刚「新建」出来、还没保存过的主机：取消时直接从列表里移除。</summary>
+    private bool _editingIsNew;
 
     public MainWindow()
     {
         InitializeComponent();
 
+        // 标题栏带上版本号。
+        Title = $"{Title} {AppVersion}";
+
         DataContext = _vm;
         _vm.Load();
 
-        // 「使用全局代理」的主机在列表/卡片上要显示全局代理摘要，把全局配置挂上去
-        ProxySettings.GlobalFallback = _uiState.GlobalProxy;
-        _uiState.GlobalProxy.PropertyChanged += (_, _) =>
-        {
-            foreach (var profile in _vm.Profiles)
-            {
-                profile.RefreshProxySummary();
-            }
-
-            if (!SuppressConfigSave)
-            {
-                _uiState.Save();
-            }
-        };
+        // 「使用全局代理」的主机在列表/卡片上要显示全局代理摘要，把全局代理列表挂上去；
+        // 列表里的每一条都要监听（改了即落盘 + 刷新摘要），增删之后重新挂一遍。
+        TrackGlobalProxies();
 
         BuildConfigTab();
         BuildSettingsTab();
@@ -74,6 +76,15 @@ public partial class MainWindow : Window
             if (e.PropertyName == nameof(ViewModels.MainViewModel.SelectedProfile))
             {
                 UpdateConfigTabTitle();
+
+                // 表单是即时改在对象上的：换主机前先把上一台的改动落盘，
+                // 再按新主机重新取快照（「取消」只影响当前这一台）
+                if (_editSnapshot is not null)
+                {
+                    _vm.Save();
+                    _editSnapshot = _vm.SelectedProfile?.Snapshot();
+                    _editingIsNew = false;
+                }
             }
         };
 
@@ -115,6 +126,98 @@ public partial class MainWindow : Window
                 UpdateFloatingBubble();
             }
         };
+    }
+
+    /// <summary>
+    /// 把全局代理列表整体挂给 Core（ConnectionProfile 按 Id 取值），
+    /// 并给每一条挂上「改动即落盘 + 刷新主机摘要」的监听。增删代理之后要再调一次。
+    /// </summary>
+    private void TrackGlobalProxies()
+    {
+        if (_uiState.GlobalProxies.Count == 0)
+        {
+            _uiState.GlobalProxies.Add(new ProxySettings());
+        }
+
+        ProxySettings.GlobalProxies = _uiState.GlobalProxies;
+
+        foreach (var proxy in _uiState.GlobalProxies)
+        {
+            proxy.PropertyChanged -= OnGlobalProxyChanged;
+            proxy.PropertyChanged += OnGlobalProxyChanged;
+        }
+
+        RefreshGlobalProxySummaries();
+    }
+
+    private void OnGlobalProxyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        // Id 是稳定标识，改它不影响展示，也不必落盘
+        if (e.PropertyName == nameof(ProxySettings.Id))
+        {
+            return;
+        }
+
+        // 名称 / 类型 / 地址变了：主机「代理」页的下拉项（名称 + 摘要）和只读展示都要跟着换，
+        // 否则会一直挂着建项时的旧文字（「全局代理 1（直连）」这种）。
+        if (_editor is not null)
+        {
+            _editor.RefreshProxySources();
+        }
+
+        RefreshGlobalProxySummaries();
+
+        if (!SuppressConfigSave)
+        {
+            _uiState.Save();
+        }
+    }
+
+    /// <summary>全局代理改过之后，列表/卡片上「全局代理 N（…）」那行要跟着变。</summary>
+    private void RefreshGlobalProxySummaries()
+    {
+        foreach (var profile in _vm.Profiles)
+        {
+            profile.RefreshProxySummary();
+        }
+    }
+
+    /// <summary>
+    /// 某条全局代理被删掉后，主机里可能还记着它的 Id：清成空串，
+    /// 由 ProxySettings.FindGlobal 回退到列表第一条，不会指向上不存在的代理。
+    /// </summary>
+    private void ClearDanglingGlobalProxyIds()
+    {
+        var changed = false;
+
+        foreach (var profile in _vm.Profiles)
+        {
+            if (!profile.UseGlobalProxy || string.IsNullOrEmpty(profile.GlobalProxyId))
+            {
+                continue;
+            }
+
+            var alive = false;
+            foreach (var proxy in _uiState.GlobalProxies)
+            {
+                if (string.Equals(proxy.Id, profile.GlobalProxyId, StringComparison.Ordinal))
+                {
+                    alive = true;
+                    break;
+                }
+            }
+
+            if (!alive)
+            {
+                profile.GlobalProxyId = string.Empty;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            _vm.Save();
+        }
     }
 
     private void OnSidebarSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -295,6 +398,7 @@ public partial class MainWindow : Window
 
     private const int HotkeyFullscreen = 0x9001;
     private const int HotkeyMinimize = 0x9002;
+    private const int HotkeyCycleHost = 0x9003;
     private const int WmHotkey = 0x0312;
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -322,23 +426,29 @@ public partial class MainWindow : Window
     }
 
     // ================= 全局快捷键 =================
-    // 两条：最小化/恢复（默认 Ctrl+Alt+M）、退出全屏（默认 Ctrl+Alt+Break，沿用 mstsc 习惯）。
+    // 三条：最小化/恢复（默认 Ctrl+Alt+M）、退出全屏（默认 Ctrl+Alt+Break，沿用 mstsc 习惯）、
+    // 多主机轮询切换（默认 Ctrl+Alt+Right，全屏下依次切到下一台已连接主机）。
     // 都能在「设置」里改，存进 ui.json；空串表示这条功能不设热键。
 
     private HotkeyBinding? _minimizeHotkey;
     private HotkeyBinding? _escapeHotkey;
+    private HotkeyBinding? _cycleHostHotkey;
+
+    /// <summary>轮询切换热键这一轮是否注册成功（被别的程序占用时为 false）。</summary>
+    private bool _cycleHotkeyRegistered;
 
     /// <summary>从最小化还原时回到哪个窗口状态。全屏其实也是 Maximized，所以要记下来。</summary>
     private WindowState _stateBeforeMinimize = WindowState.Normal;
 
     /// <summary>
-    /// 按 ui.json 里的设置（重新）注册两条热键。返回给用户看的提示，
+    /// 按 ui.json 里的设置（重新）注册三条热键。返回给用户看的提示，
     /// null 表示都注册上了。改完设置立刻调用，不用重启。
     /// </summary>
     internal string? ApplyHotkeys()
     {
         _escapeHotkey = ResolveHotkey(_uiState.EscapeHotkey, UiState.DefaultEscapeHotkey);
         _minimizeHotkey = ResolveHotkey(_uiState.MinimizeHotkey, UiState.DefaultMinimizeHotkey);
+        _cycleHostHotkey = ResolveHotkey(_uiState.CycleHostHotkey, UiState.DefaultCycleHostHotkey);
 
         var conflicts = new List<string>();
 
@@ -358,6 +468,20 @@ public partial class MainWindow : Window
         else if (_minimizeHotkey is not null)
         {
             conflicts.Add($"「{_minimizeHotkey}」最小化");
+        }
+
+        if (TryRegisterHotkey(HotkeyCycleHost, _cycleHostHotkey))
+        {
+            _cycleHotkeyRegistered = true;
+        }
+        else
+        {
+            _cycleHotkeyRegistered = false;
+
+            if (_cycleHostHotkey is not null)
+            {
+                conflicts.Add($"「{_cycleHostHotkey}」多主机轮询切换");
+            }
         }
 
         if (conflicts.Count == 0)
@@ -433,10 +557,47 @@ public partial class MainWindow : Window
                     ToggleMinimizeViaHotkey();
                     handled = true;
                     break;
+
+                case HotkeyCycleHost:
+                    CycleHostViaHotkey();
+                    handled = true;
+                    break;
             }
         }
 
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 多主机轮询切换：按侧栏顺序找下一台已经连上的主机切过去，到末尾再回到第一台。
+    /// 只认「已连接」的会话 —— 还在拨号 / 已断开的跳过，否则按一下会切到黑屏。
+    /// </summary>
+    private void CycleHostViaHotkey()
+    {
+        // 侧栏顺序就是 _vm.Profiles 的顺序，用户拖动排序后轮询顺序也跟着变
+        var connected = _vm.Profiles
+            .Where(p => _sessionViews.TryGetValue(p, out var view)
+                        && view.Session is { State: RemoteSessionState.Connected })
+            .ToList();
+
+        if (connected.Count == 0)
+        {
+            FlashStatus("没有已连接的主机，无法轮询切换", false, null);
+            return;
+        }
+
+        if (connected.Count == 1)
+        {
+            FlashStatus($"只有「{connected[0].DisplayTitle}」一台已连接，无需切换", true, null);
+            return;
+        }
+
+        var current = _activeKey as ConnectionProfile;
+        var index = current is null ? -1 : connected.IndexOf(current);
+        var next = connected[(index + 1) % connected.Count];
+
+        OnBubbleSwitch(next);
+        FlashStatus($"已切换到「{next.DisplayTitle}」", true, null);
     }
 
     /// <summary>
@@ -553,13 +714,43 @@ public partial class MainWindow : Window
                 attempt++;
                 _vm.Log(TunnelLogLevel.Info, $"自动重连第 {attempt} 次…");
 
+                var retriedInPlace = false;
                 try
                 {
-                    await ReconnectAsync(profile);
+                    // 优先原地重试：复用同一个控件 + 同一条隧道，不新建标签页、不切前台。
+                    // 多开时掉线的那台就在自己的标签页里安静重连，用户正在看的那台不受影响。
+                    if (_sessionViews.TryGetValue(profile, out var live) && live.Session is { } liveSession)
+                    {
+                        retriedInPlace = liveSession.RetryConnect();
+                    }
                 }
                 catch (Exception ex)
                 {
                     _vm.Log(TunnelLogLevel.Warning, $"自动重连出错：{ex.Message}");
+                }
+
+                if (!retriedInPlace)
+                {
+                    // 控件或隧道已经失效，只能重建会话。重建必须先切到该标签页让控件拿到真实窗口，
+                    // 所以只在「用户正看着这条会话」时才做；后台会话保持断开，等用户自己点重连。
+                    if (Equals(_activeKey, profile))
+                    {
+                        try
+                        {
+                            await ReconnectAsync(profile);
+                        }
+                        catch (Exception ex)
+                        {
+                            _vm.Log(TunnelLogLevel.Warning, $"自动重连出错：{ex.Message}");
+                        }
+                    }
+                    else
+                    {
+                        _vm.Log(TunnelLogLevel.Warning,
+                            $"「{profile.DisplayTitle}」无法原地重试（控件或隧道已失效），"
+                            + "保持断开；切到该标签页后点「重新连接」即可。");
+                        return;
+                    }
                 }
 
                 // 给这次重连留出落地时间，连上就收工
@@ -753,6 +944,7 @@ public partial class MainWindow : Window
 
         ApplyChrome();
         TrackSessionAvailability();
+        SyncKeyboardWindow();
     }
 
     private void ExitFullscreen()
@@ -771,6 +963,21 @@ public partial class MainWindow : Window
 
         ApplyChrome();
         TrackSessionAvailability();
+        SyncKeyboardWindow();
+    }
+
+    /// <summary>
+    /// 全屏进出后让悬浮键盘重新贴边。窗口状态的改动要等这一轮布局落定，
+    /// 所以推到下一帧再量客户区矩形。
+    /// </summary>
+    private void SyncKeyboardWindow()
+    {
+        if (_keyboardWindow is not { } window)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(window.SyncBounds));
     }
 
     /// <summary>按当前模式显示/隐藏侧栏、状态栏、标签栏。</summary>
@@ -993,47 +1200,154 @@ public partial class MainWindow : Window
 
     private bool _screenKeyboardVisible;
 
+    /// <summary>悬浮屏幕键盘的宿主窗口，首次展开时创建。</summary>
+    private KeyboardWindow? _keyboardWindow;
+
     /// <summary>
-    /// Android 版气泡里的「打开/关闭虚拟键盘」在 Windows 上映射到系统屏幕键盘 osk.exe。
-    /// 只记录状态、不跟踪进程：osk 由用户手动关闭时不会把状态卡死，再点一次仍是切换。
+    /// 气泡里的「打开/关闭虚拟键盘」：展开悬浮在画面上的屏幕键盘（移植自 Android 版）。
+    ///
+    /// 不再拉起系统 osk.exe：那是独立窗口，点它会把焦点从内嵌控件抢走，
+    /// 按键也不会进到远端会话里；自带键盘直接把扫描码注入会话，与焦点无关。
     /// </summary>
+    private void OnToggleKeyboardClick(object sender, RoutedEventArgs e)
+        => ToggleScreenKeyboard(!_screenKeyboardVisible);
+
     private void ToggleScreenKeyboard(bool visible)
     {
-        _screenKeyboardVisible = visible;
-
-        foreach (var bubble in _bubbles.Values)
+        if (visible && !EnsureSessionForKeyboard())
         {
-            bubble.SetKeyboardVisible(visible);
+            HideScreenKeyboard();
+            FlashStatus("没有打开的会话，屏幕键盘无处可用", false, null);
+            return;
         }
 
         if (!visible)
         {
-            foreach (var p in Process.GetProcessesByName("osk"))
-            {
-                try { p.CloseMainWindow(); }
-                catch (Exception) { /* osk 不归我们管，关不掉就算了 */ }
-            }
-
-            FlashStatus("系统屏幕键盘已关闭", true, null);
+            HideScreenKeyboard();
+            FlashStatus("屏幕键盘已收起", true, null);
             return;
         }
 
-        try
-        {
-            // UseShellExecute=true 才会走 Shell 关联，32 位进程里也不会被 WOW64 重定向挡住
-            Process.Start(new ProcessStartInfo("osk.exe") { UseShellExecute = true });
-            FlashStatus("已打开系统屏幕键盘", true, null);
-        }
-        catch (Exception ex)
-        {
-            _screenKeyboardVisible = false;
-            foreach (var bubble in _bubbles.Values)
-            {
-                bubble.SetKeyboardVisible(false);
-            }
+        _screenKeyboardVisible = true;
+        KeyboardButton.Content = "收起键盘";
 
-            FlashStatus($"无法打开系统屏幕键盘：{ex.Message}", false, null);
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetKeyboardVisible(true);
         }
+
+        EnsureKeyboardWindow().ShowKeyboard();
+        FlashStatus("屏幕键盘已展开（顶部把手可移动，左右边缘可调宽，中间细条可调高）", true, null);
+    }
+
+    /// <summary>收起键盘，不弹状态提示（切页 / 关会话时用）。</summary>
+    private void HideScreenKeyboard()
+    {
+        _screenKeyboardVisible = false;
+
+        if (KeyboardButton is not null)
+        {
+            KeyboardButton.Content = "键盘";
+        }
+
+        _keyboardWindow?.HideKeyboard();
+
+        foreach (var bubble in _bubbles.Values)
+        {
+            bubble.SetKeyboardVisible(false);
+        }
+    }
+
+    /// <summary>键盘只服务「当前正在显示的那个会话」，没有就把第一个会话切过来。</summary>
+    private bool EnsureSessionForKeyboard()
+    {
+        if (TryGetActiveSession(out _))
+        {
+            return true;
+        }
+
+        if (_sessionViews.Keys.FirstOrDefault() is { } profile)
+        {
+            Activate(profile);
+            return TryGetActiveSession(out _);
+        }
+
+        return false;
+    }
+
+    private bool TryGetActiveSession(out EmbeddedSession session)
+    {
+        session = null!;
+
+        if (_activeKey is not ConnectionProfile profile
+            || !_sessionViews.TryGetValue(profile, out var view)
+            || view.Session is not { } current)
+        {
+            return false;
+        }
+
+        session = current;
+        return true;
+    }
+
+    /// <summary>懒创建悬浮键盘窗口并接线：按键注入当前会话，高度变化写进 ui.json。</summary>
+    private KeyboardWindow EnsureKeyboardWindow()
+    {
+        if (_keyboardWindow is { } existing)
+        {
+            return existing;
+        }
+
+        var window = new KeyboardWindow();
+        window.AttachTo(this);
+        window.HeightValue = _uiState.KeyboardHeight;
+        window.WidthValue = _uiState.KeyboardWidth;
+        window.LeftValue = _uiState.KeyboardLeft;
+        window.TopValue = _uiState.KeyboardTop;
+
+        window.Tapped = (scan, extended) => SendKeyboardKey(scan, extended, null);
+        window.Held = (scan, extended, down) => SendKeyboardKey(scan, extended, down);
+        window.HeightChanged += (_, _) =>
+        {
+            _uiState.KeyboardHeight = window.HeightValue;
+            _uiState.Save();
+        };
+
+        // 拖过宽度或位置：记下来，下次启动还在原地
+        window.LayoutChanged += (_, _) =>
+        {
+            _uiState.KeyboardWidth = window.WidthValue;
+            _uiState.KeyboardLeft = window.LeftValue;
+            _uiState.KeyboardTop = window.TopValue;
+            _uiState.Save();
+        };
+
+        _keyboardWindow = window;
+        return window;
+    }
+
+    /// <summary>
+    /// 把屏幕键盘的扫描码注入当前会话。<paramref name="down"/> 为 null 表示点按（按下+抬起一次发完）。
+    /// 注入后把焦点还给内嵌控件，否则本机实体键盘会失效。
+    /// </summary>
+    private void SendKeyboardKey(int scan, bool extended, bool? down)
+    {
+        if (!TryGetActiveSession(out var session))
+        {
+            FlashStatus("当前没有可接收按键的会话", false, null);
+            return;
+        }
+
+        if (down is { } isDown)
+        {
+            RdpScancodeSender.SendHold(session.Host.Ocx, session.Host, scan, extended, isDown);
+        }
+        else
+        {
+            RdpScancodeSender.SendTap(session.Host.Ocx, session.Host, scan, extended);
+        }
+
+        session.Host.Focus();
     }
 
     /// <summary>气泡「会话」二级菜单：重新连接 / 断开 / 复制隧道地址。</summary>
@@ -1054,7 +1368,7 @@ public partial class MainWindow : Window
                 try
                 {
                     Clipboard.SetText(endpoint);
-                    FlashStatus($"已复制隧道地址：{endpoint}", true, null);
+                    FlashStatus($"已复制地址：{endpoint}", true, null);
                 }
                 catch (Exception ex)
                 {
@@ -1168,6 +1482,7 @@ public partial class MainWindow : Window
     private void LayoutBubbles()
     {
         var rect = ContentBounds();
+        var scale = ContentDpiScale();
 
         foreach (var (profile, bubble) in OrderedBubblesWithProfiles())
         {
@@ -1178,7 +1493,7 @@ public partial class MainWindow : Window
                 ? r
                 : _uiState.BubbleTopRatio;
 
-            bubble.Place(rect, !onLeft, ratio);
+            bubble.Place(rect, scale, !onLeft, ratio);
         }
     }
 
@@ -1290,7 +1605,7 @@ public partial class MainWindow : Window
                 : string.Join(" / ", OrderedBubbles().Select(b => $"{b.HostTitle}[{b.StateForDiagnostics}]"));
             var rect = ContentBounds();
             var line = $"气泡诊断 mode={mode} 活动标签={(_activeKey is ConnectionProfile ? "会话" : "非会话")} "
-                       + $"颗数={_bubbles.Count} 内容区=({rect.Left:0},{rect.Top:0})-({rect.Right:0},{rect.Bottom:0}) | {bubbles}";
+                       + $"颗数={_bubbles.Count} 内容区px=({rect.Left:0},{rect.Top:0})-({rect.Right:0},{rect.Bottom:0}) | {bubbles}";
 
             if (line == _lastBubbleDiag && DateTime.UtcNow - _lastBubbleDiagAt < TimeSpan.FromSeconds(5))
             {
@@ -1307,25 +1622,61 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>内容区在屏幕坐标系里的矩形（DIP）。气泡贴着它的右缘。</summary>
+    /// <summary>
+    /// 内容区在屏幕坐标系里的矩形（**物理像素**）。气泡贴着它的右缘。
+    /// 这里不做 DIP 换算：跨屏不同缩放时，Window.Left/Top 的 DIP 换算依赖窗口当前所在显示器，
+    /// 算出来的值再喂回去会差一个系数（笔记本 125% + 外接 100% 时气泡直接被推到屏幕外）。
+    /// 气泡统一按物理像素落位（SetWindowPos），所以这里也返回物理像素。
+    /// </summary>
+    /// <summary>还没布局完时的兜底：整块虚拟桌面（物理像素）。气泡至少落在某一台显示器上，别跑到屏幕外。</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    /// <summary>按物理像素取整个虚拟桌面矩形；拿不到返回 null。</summary>
+    private static Rect? VirtualDesktopPx()
+    {
+        const int SmXVirtualScreen = 76, SmYVirtualScreen = 77;
+        const int SmCxVirtualScreen = 78, SmCyVirtualScreen = 79;
+
+        var width = GetSystemMetrics(SmCxVirtualScreen);
+        var height = GetSystemMetrics(SmCyVirtualScreen);
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        return new Rect(
+            GetSystemMetrics(SmXVirtualScreen),
+            GetSystemMetrics(SmYVirtualScreen),
+            width,
+            height);
+    }
+
     private Rect ContentBounds()
     {
         if (ContentHost.ActualWidth <= 0 || ContentHost.ActualHeight <= 0)
         {
-            return new Rect(0, 0, 800, 600);
+            // 还没布局完：退回整块虚拟桌面，避免把气泡算到 (0,0) 那种离谱位置
+            return VirtualDesktopPx() ?? new Rect(0, 0, 800, 600);
         }
 
-        var dpi = VisualTreeHelper.GetDpi(ContentHost);
         var p0 = ContentHost.PointToScreen(new Point(0, 0));
         var p1 = ContentHost.PointToScreen(
             new Point(ContentHost.ActualWidth, ContentHost.ActualHeight));
 
-        // PointToScreen 是设备像素，Window.Left/Top 要 DIP，按当前 DPI 换算
+        // PointToScreen 在 PerMonitorV2 下返回设备（物理）像素，直接用
         return new Rect(
-            p0.X / dpi.DpiScaleX,
-            p0.Y / dpi.DpiScaleY,
-            Math.Max(1, (p1.X - p0.X) / dpi.DpiScaleX),
-            Math.Max(1, (p1.Y - p0.Y) / dpi.DpiScaleY));
+            p0.X,
+            p0.Y,
+            Math.Max(1, p1.X - p0.X),
+            Math.Max(1, p1.Y - p0.Y));
+    }
+
+    /// <summary>内容区所在显示器的缩放系数（气泡尺寸是 DIP，折成像素时用）。</summary>
+    private double ContentDpiScale()
+    {
+        var scale = VisualTreeHelper.GetDpi(ContentHost).DpiScaleX;
+        return scale > 0 ? scale : 1.0;
     }
 
     /// <summary>
@@ -1956,9 +2307,10 @@ public partial class MainWindow : Window
 
     // ================= 全局快捷键的自检钩子 =================
 
-    /// <summary>自检用：两条热键当前绑定的组合。</summary>
+    /// <summary>自检用：三条热键当前绑定的组合。</summary>
     internal string HotkeyStateForTest =>
-        $"min={( _minimizeHotkey?.ToString() ?? "none")};esc={(_escapeHotkey?.ToString() ?? "none")}";
+        $"min={(_minimizeHotkey?.ToString() ?? "none")};esc={(_escapeHotkey?.ToString() ?? "none")}"
+        + $";cycle={(_cycleHostHotkey?.ToString() ?? "none")}";
 
     /// <summary>
     /// 自检用：发一条 WM_HOTKEY 给窗口自己，走的是和真按键完全一样的分发路径
@@ -1966,18 +2318,32 @@ public partial class MainWindow : Window
     /// </summary>
     internal bool SimulateHotkeyForTest(int which)
     {
-        var id = which == HotkeyMinimize ? HotkeyMinimize : HotkeyFullscreen;
+        var id = which switch
+        {
+            HotkeyMinimize => HotkeyMinimize,
+            HotkeyCycleHost => HotkeyCycleHost,
+            _ => HotkeyFullscreen
+        };
         return _hwnd != IntPtr.Zero
                && PostMessageW(_hwnd, WmHotkey, new IntPtr(id), IntPtr.Zero);
     }
 
     internal int MinimizeHotkeyIdForTest => HotkeyMinimize;
 
-    /// <summary>自检用：直接改两条热键并立即生效（等价于在设置窗口里改完保存）。</summary>
-    internal string? SetHotkeysForTest(string minimize, string escape)
+    internal int CycleHotkeyIdForTest => HotkeyCycleHost;
+
+    internal bool CycleHotkeyRegisteredForTest => _cycleHotkeyRegistered;
+
+    /// <summary>自检用：直接改三条热键并立即生效（等价于在设置窗口里改完保存）。cycle 传 null 表示不动它。</summary>
+    internal string? SetHotkeysForTest(string minimize, string escape, string? cycle = null)
     {
         _uiState.MinimizeHotkey = minimize;
         _uiState.EscapeHotkey = escape;
+
+        if (cycle is not null)
+        {
+            _uiState.CycleHostHotkey = cycle;
+        }
 
         // 自检要看得到落盘，所以这里不看 SuppressConfigSave
         _uiState.Save();
@@ -1992,6 +2358,9 @@ public partial class MainWindow : Window
     }
 
     internal void CloseSettingsForTest() => CloseSettingsTab();
+
+    /// <summary>自检用：把全局设置页滚到底，便于拍到快捷键区。</summary>
+    internal void ScrollSettingsToEndForTest() => _settingsView?.ScrollToEndForTest();
 
     /// <summary>自检用：用真实鼠标把气泡往下拖一段，返回拖动前后的 Top。</summary>
     internal async Task<(double Before, double After, double During, bool PanelDuring)> DragBubbleForTestAsync(int deltaY)
@@ -2121,9 +2490,13 @@ public partial class MainWindow : Window
     {
         _editor = new ProfileEditor();
         _editor.OpenExternalRequested += OnOpenExternalRequested;
+        _editor.SaveRequested += (_, _) => CommitProfileEdit();
+        _editor.CancelRequested += (_, _) => CancelProfileEdit();
+        _editor.Visibility = Visibility.Collapsed;
         ContentHost.Children.Add(_editor);
 
-        EnsureConfigTab();
+        // 启动时不建「配置」标签页：它是可关闭的，等用户点「编辑」/「新建」时
+        // 再由 OpenConfigTab 调 EnsureConfigTab 挂回来。
     }
 
     /// <summary>构建全局设置页（以标签页打开，不再弹窗）。</summary>
@@ -2138,6 +2511,7 @@ public partial class MainWindow : Window
             {
                 UnregisterHotKey(_hwnd, HotkeyFullscreen);
                 UnregisterHotKey(_hwnd, HotkeyMinimize);
+                UnregisterHotKey(_hwnd, HotkeyCycleHost);
             }
         };
 
@@ -2145,6 +2519,7 @@ public partial class MainWindow : Window
         {
             _uiState.MinimizeHotkey = args.Minimize?.ToSettingString() ?? string.Empty;
             _uiState.EscapeHotkey = args.Escape?.ToSettingString() ?? string.Empty;
+            _uiState.CycleHostHotkey = args.CycleHost?.ToSettingString() ?? string.Empty;
 
             if (!SuppressConfigSave)
             {
@@ -2229,6 +2604,28 @@ public partial class MainWindow : Window
 
             CloseSettingsTab();
             FlashStatus("全局设置已保存", true, null);
+        };
+
+        // 取消：不落盘直接关页。气泡 / 代理 / 热键本来就「改动即生效」，这里只保证不额外写盘
+        _settingsView.CancelRequested += (_, _) =>
+        {
+            CloseSettingsTab();
+            FlashStatus("已关闭全局设置", true, null);
+        };
+
+        // 增删了全局代理：重新挂监听、清理主机里指向已删代理的引用、落盘并刷新只读展示
+        _settingsView.GlobalProxiesChanged += (_, _) =>
+        {
+            TrackGlobalProxies();
+            ClearDanglingGlobalProxyIds();
+
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            _editor.RefreshProxySources();
+            FlashStatus($"全局代理共 {_uiState.GlobalProxies.Count} 条", true, null);
         };
 
         ContentHost.Children.Add(_settingsView);
@@ -2328,11 +2725,69 @@ public partial class MainWindow : Window
     }
 
     /// <summary>打开配置页并选中指定主机（侧栏右键「编辑」、首页「新建」都走这里）。</summary>
-    private void OpenConfigTab(ConnectionProfile profile)
+    private void OpenConfigTab(ConnectionProfile profile, bool isNew = false)
     {
-        _vm.SelectedProfile = profile;
+        if (!ReferenceEquals(_vm.SelectedProfile, profile))
+        {
+            _vm.SelectedProfile = profile;
+        }
+
+        _editSnapshot = profile.Snapshot();
+        _editingIsNew = isNew;
+
         EnsureConfigTab();
         Activate(ConfigTabKey);
+    }
+
+    /// <summary>
+    /// 配置页「保存」：当前表单本来就写在对象上，这里落盘后收起配置页。
+    /// </summary>
+    private void CommitProfileEdit()
+    {
+        if (_vm.SelectedProfile is { } profile)
+        {
+            _vm.Save();
+            _editSnapshot = profile.Snapshot();
+            _vm.Log(TunnelLogLevel.Info, $"已保存连接配置「{profile.DisplayTitle}」。");
+            FlashStatus($"「{profile.DisplayTitle}」配置已保存", true, null);
+        }
+
+        _editingIsNew = false;
+        CloseConfigTab();
+    }
+
+    /// <summary>
+    /// 配置页「取消」：把表单恢复成进入编辑时的样子并落盘；刚新建还没保存过的那台直接移除。
+    /// </summary>
+    private void CancelProfileEdit()
+    {
+        var profile = _vm.SelectedProfile;
+
+        if (profile is not null && _editingIsNew)
+        {
+            var index = _vm.Profiles.IndexOf(profile);
+            _vm.Profiles.Remove(profile);
+
+            _vm.SelectedProfile = _vm.Profiles.Count == 0
+                ? null
+                : _vm.Profiles[Math.Clamp(index - 1, 0, _vm.Profiles.Count - 1)];
+
+            _vm.Save();
+            _vm.Log(TunnelLogLevel.Info, "已放弃新建的连接。");
+            FlashStatus("已放弃新建的连接", true, null);
+        }
+        else if (profile is not null && _editSnapshot is { } snapshot)
+        {
+            profile.RestoreFrom(snapshot);
+            _editor.RefreshFromModel();
+            _vm.Save();
+            _vm.Log(TunnelLogLevel.Info, $"已撤销对「{profile.DisplayTitle}」的改动。");
+            FlashStatus("已取消修改", true, null);
+        }
+
+        _editSnapshot = null;
+        _editingIsNew = false;
+        CloseConfigTab();
     }
 
     /// <summary>标签页标题跟着左栏选中的主机走：配置 · 主机名。</summary>
@@ -2438,6 +2893,12 @@ public partial class MainWindow : Window
         _editor.Visibility = key == ConfigTabKey ? Visibility.Visible : Visibility.Collapsed;
         _home.Visibility = key == HomeTabKey ? Visibility.Visible : Visibility.Collapsed;
 
+        // 每次切到配置页都按当前全局代理列表重建「代理来源」下拉：期间可能改过名称 / 增删过代理
+        if (key == ConfigTabKey)
+        {
+            _editor.RefreshProxySources();
+        }
+
         if (_settingsView is not null)
         {
             _settingsView.Visibility = key == SettingsTabKey ? Visibility.Visible : Visibility.Collapsed;
@@ -2446,6 +2907,13 @@ public partial class MainWindow : Window
         foreach (var (profile, view) in _sessionViews)
         {
             view.Visibility = Equals(profile, key) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // 键盘只服务画面上那个会话：切到主页 / 设置页时它已经没有接收方，收起来
+        // （切到另一个会话则保留，接着对新的当前会话发按键）
+        if (key is not ConnectionProfile && _screenKeyboardVisible)
+        {
+            HideScreenKeyboard();
         }
 
         UpdateShellState();
@@ -2473,7 +2941,7 @@ public partial class MainWindow : Window
             SessionStatusText.Text = view.StatusText;
             StatusDot.Fill = view.StatusBrush;
             SessionInfo.Text = string.IsNullOrEmpty(view.EndpointText)
-                ? $"{session.Profile.TargetEndpoint} · 隧道 {session.LocalEndpoint}"
+                ? session.Profile.TargetEndpoint
                 : view.EndpointText;
         }
         else
@@ -2490,7 +2958,7 @@ public partial class MainWindow : Window
         // 切到/切走会话标签都要让气泡跟着出现或收起
         UpdateFloatingBubble();
 
-        // 连通性测试等一次性结果压在状态栏那一格上，不被这里的常规文案冲掉
+        // 测试连通性等一次性结果压在状态栏那一格上，不被这里的常规文案冲掉
         ApplyStatusFlash();
     }
 
@@ -2671,6 +3139,15 @@ public partial class MainWindow : Window
         if (_contextMenuTarget is { } profile)
         {
             OpenConfigTab(profile);
+        }
+    }
+
+    /// <summary>侧栏右键「测试连通性」：对这个主机做端到端探测（不影响当前选中的主机）。</summary>
+    private async void OnSessionMenuTest(object sender, RoutedEventArgs e)
+    {
+        if ((_contextMenuTarget ?? _vm.SelectedProfile) is { } profile)
+        {
+            await TestProfileConnectivityAsync(profile);
         }
     }
 
@@ -2877,6 +3354,58 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// 自检用：打开首台主机的配置页，把「代理来源」下拉里每一行的文字读出来。
+    /// 期望看到的是全局代理的自定义名称（如「Debian（SOCKS5 …）」），而不是「全局代理 1」。
+    /// </summary>
+    internal string TestProxySourceItems()
+    {
+        if (_vm.Profiles.FirstOrDefault() is not { } profile)
+        {
+            return "PROXY_SOURCE=none";
+        }
+
+        OpenConfigTab(profile);
+        UpdateLayout();
+        Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+        var texts = _editor.ProxySourceTexts;
+        var lines = new List<string> { $"PROXY_SOURCE_COUNT={texts.Count}" };
+        for (var i = 0; i < texts.Count; i++)
+        {
+            lines.Add($"PROXY_SOURCE[{i}]={texts[i]}");
+        }
+
+        // 改名即时刷新：临时给第一条全局代理换个名字，下拉文字应立刻跟着换（随后改回原值）
+        if (ProxySettings.GlobalProxies.FirstOrDefault() is { } first)
+        {
+            var original = first.Name;
+            try
+            {
+                first.Name = "自检临时名称";
+                var hit = _editor.ProxySourceTexts.FirstOrDefault(t => t.Contains("自检临时名称"));
+                lines.Add(hit is null ? "PROXY_SOURCE_RENAME=fail" : $"PROXY_SOURCE_RENAME=ok|{hit}");
+            }
+            finally
+            {
+                first.Name = original;
+            }
+
+            var restored = _editor.ProxySourceTexts.ElementAtOrDefault(1);
+            lines.Add($"PROXY_SOURCE_RENAME_RESTORED={restored}");
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>自检用：展开 / 收起配置页的「代理来源」下拉（截图核对名称用）。</summary>
+    internal void SetProxySourceDropDownForTest(bool open)
+    {
+        _editor.SetProxySourceDropDown(open);
+        UpdateLayout();
+        Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
     /// 自检用：走一次「右键 → 点『断开』」，确认菜单命令真的作用到了会话上。
     /// </summary>
     internal async Task<string> TestMenuDisconnectAsync()
@@ -2997,10 +3526,10 @@ public partial class MainWindow : Window
             {
                 RdpControlUnavailableException =>
                     "本机无法加载内嵌的远程桌面控件：已尝试所有已注册版本，均未成功。\n"
-                    + "可点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效。",
+                    + "可点「用系统远程桌面打开」改用系统自带 mstsc 连接同一台主机。",
                 COMException =>
                     "本机内嵌远程桌面控件激活失败（COM 类工厂不可用）。\n"
-                    + "可点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效。",
+                    + "可点「用系统远程桌面打开」改用系统自带 mstsc 连接同一台主机。",
                 _ => ex.Message
             };
 
@@ -3157,6 +3686,12 @@ public partial class MainWindow : Window
         // 如果还停在这两种布局里，15 秒后会自动退回普通布局。
         TrackSessionAvailability();
 
+        // 键盘跟着会话走：一个都不剩就一起收起来
+        if (_sessionViews.Count == 0)
+        {
+            HideScreenKeyboard();
+        }
+
         // 用户主动断开（不是重连前的正常拆除）：立刻退出全屏/最大化。
         // 全屏时侧栏、标签栏、状态栏全是隐藏的，等 15 秒的兜底计时器到点，
         // 用户只会对着一块静止的桌面残影发呆，还找不到退出的入口。
@@ -3194,7 +3729,7 @@ public partial class MainWindow : Window
 
     private static string NameOf(HotkeyBinding? binding) => binding?.ToString() ?? "未设置";
 
-    // ================= 连通性测试 =================
+    // ================= 测试连通性 =================
 
     /// <summary>
     /// 测试连通性：结果只写状态栏那一行（不弹窗）。
@@ -3208,6 +3743,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        await TestProfileConnectivityAsync(profile);
+    }
+
+    /// <summary>
+    /// 端到端连通性测试：本机 → 隧道 → 代理 → 远程主机，四段全通且 RDP 服务真的回应才算通。
+    /// 延时显示的是这次握手的往返时间（客户端 ↔ 远程主机），建链耗时单独记在日志里。
+    /// </summary>
+    private async Task TestProfileConnectivityAsync(ConnectionProfile profile)
+    {
         var error = ValidateProfile(profile);
         if (error is not null)
         {
@@ -3218,21 +3762,32 @@ public partial class MainWindow : Window
         SetBusy(true);
         try
         {
-            _vm.Log(TunnelLogLevel.Info, "开始连通性测试…");
+            _vm.Log(TunnelLogLevel.Info, $"开始测试连通性：{profile.DisplayTitle}…");
             FlashStatus($"{profile.DisplayTitle} · 正在测试…", true, null);
 
-            var result = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
+            var result = await ConnectivityTester.TestEndToEndAsync(
+                profile.EffectiveProxy, profile.Host, profile.Port, profile.EffectiveLoopbackAddress);
 
             foreach (var step in result.Steps)
             {
                 _vm.Log(result.Success ? TunnelLogLevel.Info : TunnelLogLevel.Error, $"探测：{step}");
             }
 
+            var tooltip = result.Success
+                ? result.Message + $"\n\n时延（客户端 ↔ 远程主机）：{result.RttMilliseconds} ms"
+                  + $"\n建链耗时：{result.SetupMilliseconds} ms"
+                : result.Message;
+
             FlashStatus(result.Success
-                    ? $"{profile.DisplayTitle} · 连通正常 · 建链 {result.ConnectMilliseconds ?? (int)Math.Round(result.Elapsed.TotalMilliseconds)} ms"
+                    ? $"{profile.DisplayTitle} · 连通正常 · 延时 {result.RttMilliseconds} ms"
                     : $"{profile.DisplayTitle} · 连通失败 · {FirstLine(result.Message)}",
                 result.Success,
-                result.Message);
+                tooltip);
+        }
+        catch (Exception ex)
+        {
+            _vm.Log(TunnelLogLevel.Error, $"测试连通性异常：{ex.Message}");
+            FlashStatus($"{profile.DisplayTitle} · 测试连通性异常", false, ex.Message);
         }
         finally
         {
@@ -3250,7 +3805,7 @@ public partial class MainWindow : Window
     }
 
     // ---- 状态栏的一行临时提示 ----
-    // 连通性测试、配置不完整这类「一次性结果」走这里：显示在端点信息那一格，8 秒后自动让位，
+    // 测试连通性、配置不完整这类「一次性结果」走这里：显示在端点信息那一格，8 秒后自动让位，
     // 期间任何一次 UpdateShellState 都不会把它冲掉（配置页来回切也不会闪没）。
 
     private const int StatusFlashSeconds = 8;
@@ -3308,7 +3863,7 @@ public partial class MainWindow : Window
     {
         var profile = _vm.CreateNewProfile();
         _vm.Profiles.Add(profile);
-        OpenConfigTab(profile);
+        OpenConfigTab(profile, isNew: true);
         _vm.Save();
         _vm.Log(TunnelLogLevel.Info, $"已新建连接「{profile.Name}」，请填写目标地址与代理信息。");
     }
@@ -3588,6 +4143,7 @@ public partial class MainWindow : Window
         {
             UnregisterHotKey(_hwnd, HotkeyFullscreen);
             UnregisterHotKey(_hwnd, HotkeyMinimize);
+            UnregisterHotKey(_hwnd, HotkeyCycleHost);
         }
 
         _hwndSource?.RemoveHook(WndProc);

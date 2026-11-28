@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -30,15 +31,29 @@ public partial class FullscreenBubble : Window
     /// <summary>收起时窗口宽度 = 半径，形状再向右多伸出半径，正好被窗口边缘裁成半圆。</summary>
     private double BubbleWidth => Radius;
 
-    private Rect _screen = new(0, 0, 1920, 1080);
+    /// <summary>
+    /// 气泡可以贴的那块区域（**物理像素**）。跨屏 DPI 不一致时，DIP 坐标是有歧义的：
+    /// WPF 把 Window.Left/Top 按「窗口当前所在显示器」的缩放换算，窗口还没挪过去时
+    /// 就会差一个系数（笔记本 125% + 外接 100% 时，气泡会被推到屏幕外看不见）。
+    /// 所以这里全程用物理像素，落位一律走 SetWindowPos，和键盘窗口同一套做法。
+    /// </summary>
+    private Rect _screenPx = new(0, 0, 1920, 1080);
+
+    /// <summary>目标显示器的缩放系数（DIP → 物理像素用）。尺寸仍是 DIP，只有位置按像素算。</summary>
+    private double _dpiScale = 1.0;
+
+    /// <summary>气泡左上角（物理像素），位置唯一真值。</summary>
+    private double _leftPx;
+    private double _topPx;
+
     private bool _onRight = true;
     private double _topRatio = 0.5;
 
     private bool _dragging;
     private bool _moved;
-    private Point _dragOrigin;
-    private double _dragLeft;
-    private double _dragTop;
+    private Point _dragOriginPx;
+    private double _dragLeftPx;
+    private double _dragTopPx;
 
     // ================= 手势轨迹（诊断） =================
     // 自检里的合成鼠标偶发不生效（344->344），靠这条轨迹区分
@@ -55,7 +70,7 @@ public partial class FullscreenBubble : Window
             _gestureTrace.Clear();
         }
 
-        _gestureTrace.Append($"{stage}{Top:0} ");
+        _gestureTrace.Append($"{stage}{_topPx:0} ");
     }
 
     /// <summary>左键按下中（可能演变成拖动 / 单击）。</summary>
@@ -105,6 +120,12 @@ public partial class FullscreenBubble : Window
         (ToolKind.Session, "会话", "M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 M12,7 L12,12 L16,14"),
     };
 
+    /// <summary>
+    /// 会话中不可用的工具。缩放已经改成建链期生效（desktopScaleFactor 在建连协商时下发），
+    /// 进会话以后再点这些档位不会改变远端画面，所以整项置灰、不响应鼠标。
+    /// </summary>
+    private static readonly HashSet<ToolKind> DisabledTools = new() { ToolKind.View };
+
     /// <summary>透明度档位（透明程度 %）：0% 完全不透明，90% 最透明，始终留 10% 底色。</summary>
     private static readonly int[] OpacitySteps = { 0, 20, 40, 60, 80, 90 };
 
@@ -141,6 +162,13 @@ public partial class FullscreenBubble : Window
         InitializeComponent();
         PanelHost.Closed += (_, _) => _panelClosedAt = Environment.TickCount64;
         BuildToolbar();
+
+        // 兜底：WPF 自己在 Show / DPI 变化后可能会按 Left/Top 再摆一次窗口。
+        // 一旦发现实际位置和我们要的物理像素位置不一致，立刻纠正回来，防止气泡跑到屏幕外。
+        LocationChanged += OnLocationChangedGuard;
+
+        // 置灰项收不到 MouseEnter，靠工具栏的移动补一次「收掉上一项高亮」
+        ToolbarItems.MouseMove += OnToolbarMouseMove;
     }
 
     /// <summary>测一次延迟，返回毫秒；拿不到返回 null（没连会话、探测失败）。只在面板打开时用。</summary>
@@ -204,13 +232,35 @@ public partial class FullscreenBubble : Window
 
     // ================= 定位与形状 =================
 
-    /// <summary>
-    /// 贴到给定区域（DIP 坐标）的右缘，竖直位置按比例还原。
-    /// 形态与最大化/全屏完全一致：始终是被边缘裁掉一半的半圆。
-    /// </summary>
-    public void Place(Rect screen, bool onRight, double topRatio)
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out Rect32 rect);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Rect32
     {
-        _screen = screen;
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    /// <summary>
+    /// 贴到给定区域（**物理像素**）的一条边上，竖直位置按比例还原。
+    /// 形态与最大化/全屏完全一致：始终是被边缘裁掉一半的半圆。
+    /// dpiScale 是这块区域所在显示器的缩放（气泡尺寸是 DIP，换算成像素要用它）。
+    /// </summary>
+    public void Place(Rect screenPx, double dpiScale, bool onRight, double topRatio)
+    {
+        _screenPx = screenPx;
+        _dpiScale = dpiScale > 0 ? dpiScale : 1.0;
         _onRight = onRight;
         _topRatio = Math.Clamp(topRatio, 0.02, 0.98);
         Reposition();
@@ -240,12 +290,114 @@ public partial class FullscreenBubble : Window
         Bubble.Height = Diameter;
         Bubble.CornerRadius = new CornerRadius(Radius);
 
-        var centerY = _screen.Top + _topRatio * _screen.Height;
-        Top = Math.Clamp(centerY - Height / 2, _screen.Top, Math.Max(_screen.Top, _screen.Bottom - Height));
+        // 尺寸保持 DIP（窗口自己按所在屏缩放），位置一律折成物理像素
+        var widthPx = Width * _dpiScale;
+        var heightPx = Height * _dpiScale;
+        var centerY = _screenPx.Top + _topRatio * _screenPx.Height;
 
-        Left = _onRight ? _screen.Right - Width : _screen.Left;
+        _topPx = Math.Clamp(
+            centerY - heightPx / 2,
+            _screenPx.Top,
+            Math.Max(_screenPx.Top, _screenPx.Bottom - heightPx));
+        _leftPx = _onRight ? _screenPx.Right - widthPx : _screenPx.Left;
 
+        ApplyPositionPx();
         ApplyShapeForSide();
+    }
+
+    /// <summary>
+    /// 用 SetWindowPos 落位（物理像素）。不能用 Left/Top：那两个属性是 DIP，
+    /// 窗口还在另一块屏幕时 WPF 会按那块屏的缩放换算，跨屏 DPI 不同就会整体偏移甚至出界。
+    /// </summary>
+    /// <summary>正在用 SetWindowPos 落位：这期间的 LocationChanged 不触发守卫，免得自己跟自己抢。</summary>
+    private bool _applyingPosition;
+
+    private void ApplyPositionPx()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero)
+        {
+            return;   // 窗口还没建，等 OnSourceInitialized / ShowBubble 时再落一次
+        }
+
+        _applyingPosition = true;
+        try
+        {
+            SetWindowPos(
+                hwnd,
+                IntPtr.Zero,
+                (int)Math.Round(_leftPx),
+                (int)Math.Round(_topPx),
+                0,
+                0,
+                SwpNoSize | SwpNoZOrder | SwpNoActivate);
+        }
+        finally
+        {
+            _applyingPosition = false;
+        }
+    }
+
+    /// <summary>真实窗口位置（物理像素）。拖动手势以它为准，避免内部值与实际不一致。</summary>
+    private bool TryGetPositionPx(out double leftPx, out double topPx)
+    {
+        leftPx = _leftPx;
+        topPx = _topPx;
+
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var rect))
+        {
+            return false;
+        }
+
+        leftPx = rect.Left;
+        topPx = rect.Top;
+        return true;
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+
+        // 窗口刚建出来时 WPF 会按 Left/Top 默认值（0,0）摆，这里补一次物理像素落位
+        ApplyPositionPx();
+    }
+
+    /// <summary>
+    /// 位置守卫：只要实际窗口位置偏离了我们算的物理像素位置，就重新落位。
+    /// WPF 的 Left/Top 是 DIP，跨屏不同缩放时会按「窗口当前所在屏」换算，
+    /// 很可能把窗口摆到别的显示器甚至桌子外面去，这个守卫是最后一道保险。
+    /// </summary>
+    private void OnLocationChangedGuard(object? sender, EventArgs e)
+    {
+        if (_applyingPosition)
+        {
+            return;
+        }
+
+        if (!TryGetPositionPx(out var leftPx, out var topPx))
+        {
+            return;
+        }
+
+        // 容忍 2px：SetWindowPos 的取整与 DPI 换算可能带来 1px 抖动，留着免得来回抢
+        if (Math.Abs(leftPx - _leftPx) <= 2 && Math.Abs(topPx - _topPx) <= 2)
+        {
+            return;
+        }
+
+        ApplyPositionPx();
+    }
+
+    /// <summary>
+    /// 换到缩放不同的显示器：WPF 会按新 DPI 缩放窗口尺寸，像素尺寸随之变化，
+    /// 贴边位置必须重算，否则右边缘会露出空隙或跑出屏幕。
+    /// </summary>
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        _dpiScale = newDpi.DpiScaleX > 0 ? newDpi.DpiScaleX : 1.0;
+        Reposition();
     }
 
     /// <summary>
@@ -284,9 +436,17 @@ public partial class FullscreenBubble : Window
 
     public string HostTitle { get; private set; } = string.Empty;
 
-    /// <summary>诊断用：可见性、置顶与当前位置（DIP），供主窗口写进落盘日志远程取证。</summary>
-    internal string StateForDiagnostics =>
-        $"visible={IsVisible} topmost={Topmost} at=({Left:0},{Top:0}) {ActualWidth:0}x{ActualHeight:0}";
+    /// <summary>诊断用：可见性、置顶与当前位置（物理像素 + 所在区域），供主窗口写进落盘日志远程取证。</summary>
+    internal string StateForDiagnostics
+    {
+        get
+        {
+            TryGetPositionPx(out var leftPx, out var topPx);
+            return $"visible={IsVisible} topmost={Topmost} dpi={_dpiScale:0.##} "
+                   + $"px=({leftPx:0},{topPx:0}) {ActualWidth:0}x{ActualHeight:0} "
+                   + $"区域=({_screenPx.Left:0},{_screenPx.Top:0})-({_screenPx.Right:0},{_screenPx.Bottom:0})";
+        }
+    }
 
     public void SetBaseColor(Color color)
     {
@@ -375,6 +535,10 @@ public partial class FullscreenBubble : Window
             Show();
         }
 
+        // Show 之后 WPF 可能按 Left/Top 重新摆一次，补一次物理像素落位更稳；
+        // 再排一个 Loaded 优先级的回调，兜住 WPF 在首次布局后做的二次定位。
+        ApplyPositionPx();
+        Dispatcher.BeginInvoke(new Action(ApplyPositionPx), DispatcherPriority.Loaded);
     }
 
     public void HideBubble()
@@ -466,16 +630,15 @@ public partial class FullscreenBubble : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool GetCursorPos(out System.Drawing.Point point);
 
-    /// <summary>当前鼠标位置，换算成和 Window.Left/Top 同一套 DIP 坐标。</summary>
-    private Point CursorInDip()
+    /// <summary>当前鼠标位置（物理像素）。GetCursorPos 本身就是物理像素，不需要再按 DPI 换算。</summary>
+    private Point CursorPx()
     {
         if (!GetCursorPos(out var p))
         {
-            return new Point(Left, Top);
+            return new Point(_leftPx, _topPx);
         }
 
-        var dpi = VisualTreeHelper.GetDpi(this);
-        return new Point(p.X / dpi.DpiScaleX, p.Y / dpi.DpiScaleY);
+        return new Point(p.X, p.Y);
     }
 
     private void OnBubbleMouseDown(object sender, MouseButtonEventArgs e)
@@ -507,9 +670,8 @@ public partial class FullscreenBubble : Window
         _pressed = true;
         _dragging = true;
         _moved = false;
-        _dragOrigin = CursorInDip();
-        _dragLeft = Left;
-        _dragTop = Top;
+        _dragOriginPx = CursorPx();
+        TryGetPositionPx(out _dragLeftPx, out _dragTopPx);
         TraceGesture("D");
         Bubble.CaptureMouse();
         e.Handled = true;
@@ -523,9 +685,9 @@ public partial class FullscreenBubble : Window
         }
 
         // 必须用「屏幕坐标」算位移：窗口自己跟着鼠标走，用窗口内坐标算会一直自我抵消
-        var now = CursorInDip();
-        var dx = now.X - _dragOrigin.X;
-        var dy = now.Y - _dragOrigin.Y;
+        var now = CursorPx();
+        var dx = now.X - _dragOriginPx.X;
+        var dy = now.Y - _dragOriginPx.Y;
 
         if (!_moved && Math.Abs(dx) + Math.Abs(dy) < 4)
         {
@@ -535,8 +697,17 @@ public partial class FullscreenBubble : Window
         // 位移超过 4px 才算「拖动」，抬手时就不再当单击去最小化
         _moved = true;
 
-        Left = Math.Clamp(_dragLeft + dx, _screen.Left - Radius, _screen.Right - Width);
-        Top = Math.Clamp(_dragTop + dy, _screen.Top, Math.Max(_screen.Top, _screen.Bottom - Height));
+        var widthPx = Width * _dpiScale;
+        var heightPx = Height * _dpiScale;
+        _leftPx = Math.Clamp(
+            _dragLeftPx + dx,
+            _screenPx.Left - Radius * _dpiScale,
+            Math.Max(_screenPx.Left - Radius * _dpiScale, _screenPx.Right - widthPx));
+        _topPx = Math.Clamp(
+            _dragTopPx + dy,
+            _screenPx.Top,
+            Math.Max(_screenPx.Top, _screenPx.Bottom - heightPx));
+        ApplyPositionPx();
         TraceGesture("M");
     }
 
@@ -576,9 +747,12 @@ public partial class FullscreenBubble : Window
         }
 
         // 松手后吸回最近的一条边，并把竖直位置记成比例，下次还在原地
-        _onRight = Left + Width / 2 >= _screen.Left + _screen.Width / 2;
+        TryGetPositionPx(out var leftPx, out var topPx);
+        var widthPx = Width * _dpiScale;
+        var heightPx = Height * _dpiScale;
+        _onRight = leftPx + widthPx / 2 >= _screenPx.Left + _screenPx.Width / 2;
         _topRatio = Math.Clamp(
-            (Top + Height / 2 - _screen.Top) / Math.Max(1, _screen.Height), 0.02, 0.98);
+            (topPx + heightPx / 2 - _screenPx.Top) / Math.Max(1, _screenPx.Height), 0.02, 0.98);
         TraceGesture("U");
         Reposition();
 
@@ -913,10 +1087,101 @@ public partial class FullscreenBubble : Window
                 Style = (Style)FindResource("MenuTool"),
                 Content = row,
             };
+
+            // 置灰项：图标与文字都调淡，且完全不响应鼠标（连同悬停展开一起失效）
+            if (DisabledTools.Contains(Tools[i].Kind))
+            {
+                var dim = new SolidColorBrush(Color.FromRgb(0xB6, 0xBC, 0xC6));
+                icon.Stroke = dim;
+                label.Foreground = dim;
+                button.IsEnabled = false;
+                button.Cursor = Cursors.Arrow;
+                button.ToolTip = "远端缩放在连接时按主机配置下发，进入会话后不能再调整";
+                ToolTipService.SetShowOnDisabled(button, true);
+            }
+
             button.Click += (_, _) => OnToolClick(index);
+            button.MouseEnter += (_, _) => OnToolHover(index);
             _toolButtons.Add(button);
             ToolbarItems.Children.Add(button);
         }
+    }
+
+    /// <summary>
+    /// 鼠标划过一级图标就展开它的二级选项，不必先点一下。
+    /// 键盘是「开 / 关」开关，没有二级列表；置灰项直接跳过。
+    /// </summary>
+    private void OnToolHover(int index)
+    {
+        if (DisabledTools.Contains(Tools[index].Kind))
+        {
+            return;
+        }
+
+        // 键盘没有二级列表，划过它时要把上一项的选中底色和列表一起收掉，
+        // 否则鼠标停在键盘上，上一项的底色会一直赖着——看着像两项同时被选中。
+        if (Tools[index].Kind == ToolKind.Keyboard)
+        {
+            CollapseSubmenuIfAny();
+            return;
+        }
+
+        // 已经展开的就是它，不重复重建列表，避免鼠标在图标上抖动时闪
+        if (_activeTool == index && SubmenuRoot.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        OpenSubmenu(index);
+    }
+
+    /// <summary>
+    /// 置灰项（<c>IsEnabled=false</c>）收不到 MouseEnter，鼠标划过它并不会触发展开，
+    /// 但上一项的选中底色同样该收掉。这里靠工具栏上的 MouseMove 补上这一段。
+    /// </summary>
+    private void OnToolbarMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_activeTool < 0 || e.OriginalSource is not DependencyObject source)
+        {
+            return;
+        }
+
+        var button = FindButtonAncestor(source);
+        var index = button is null ? -1 : _toolButtons.IndexOf(button);
+        if (index < 0 || index == _activeTool)
+        {
+            return;
+        }
+
+        if (DisabledTools.Contains(Tools[index].Kind) || Tools[index].Kind == ToolKind.Keyboard)
+        {
+            CollapseSubmenuIfAny();
+        }
+    }
+
+    private void CollapseSubmenuIfAny()
+    {
+        if (_activeTool >= 0)
+        {
+            ResetSubmenu();
+        }
+    }
+
+    private static Button? FindButtonAncestor(DependencyObject? node)
+    {
+        while (node is not null)
+        {
+            if (node is Button button)
+            {
+                return button;
+            }
+
+            node = node is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
+        }
+
+        return null;
     }
 
     /// <summary>「键盘」是单击开关，不展开二级；其余一级项在左侧展开对应选项列表。</summary>
@@ -1099,7 +1364,6 @@ public partial class FullscreenBubble : Window
     {
         AddItem("重新连接", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.Reconnect));
         AddItem("断开", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.Disconnect));
-        AddItem("复制隧道地址", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.CopyEndpoint));
     }
 
     /// <summary>主窗口应用缩放档位后回灌，二级列表里的选中标记才跟着走。</summary>
@@ -1180,5 +1444,16 @@ public partial class FullscreenBubble : Window
 
     internal bool ActiveForTest => _isActive;
 
-    internal Rect ScreenBounds => _screen;
+    /// <summary>自检用：气泡可贴区域（物理像素）。</summary>
+    internal Rect ScreenBounds => _screenPx;
+
+    /// <summary>自检用：气泡左上角（物理像素）。</summary>
+    internal Rect PositionPx
+    {
+        get
+        {
+            TryGetPositionPx(out var leftPx, out var topPx);
+            return new Rect(leftPx, topPx, Width * _dpiScale, Height * _dpiScale);
+        }
+    }
 }

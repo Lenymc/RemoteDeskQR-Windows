@@ -1,14 +1,13 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using RemoteDesk.App.ViewModels;
 using RemoteDesk.Core.Models;
-using RemoteDesk.Core.Security;
-using RemoteDesk.Core.Tunnel;
 
 namespace RemoteDesk.App.Views;
 
-/// <summary>连接配置表单（目标 / 代理 / 显示 / 重定向 / 高级）。</summary>
+/// <summary>连接配置表单（目标〔含代理〕/ 显示 / 重定向 / 高级）。</summary>
 public partial class ProfileEditor : UserControl
 {
     private MainViewModel? _vm;
@@ -23,6 +22,21 @@ public partial class ProfileEditor : UserControl
 
     /// <summary>请求用系统 mstsc 在新窗口打开当前连接（备选方案）。</summary>
     public event EventHandler? OpenExternalRequested;
+
+    /// <summary>点「保存」：由主窗口落盘并收起配置页。</summary>
+    public event EventHandler? SaveRequested;
+
+    /// <summary>点「取消」：由主窗口把配置恢复成进入编辑时的样子并收起配置页。</summary>
+    public event EventHandler? CancelRequested;
+
+    /// <summary>配置对象被整体换过值（例如「取消」恢复快照）后，把不走绑定的控件刷新一遍。</summary>
+    public void RefreshFromModel() => SyncPasswordBoxes();
+
+    private void OnSaveClick(object sender, RoutedEventArgs e)
+        => SaveRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnCancelClick(object sender, RoutedEventArgs e)
+        => CancelRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
@@ -54,8 +68,23 @@ public partial class ProfileEditor : UserControl
         _syncingPassword = true;
         try
         {
-            TargetPasswordBox.Password = _vm?.SelectedProfile?.Password ?? string.Empty;
-            ProxyPasswordBox.Password = _vm?.SelectedProfile?.Proxy.Password ?? string.Empty;
+            var targetPwd = _vm?.SelectedProfile?.Password ?? string.Empty;
+            var proxyPwd = _vm?.SelectedProfile?.Proxy.Password ?? string.Empty;
+            TargetPasswordBox.Password = targetPwd;
+            ProxyPasswordBox.Password = proxyPwd;
+
+            // 换配置时一律回到密码态，避免上一条的明文残留
+            TargetPasswordReveal.Text = targetPwd;
+            TargetPasswordReveal.Visibility = Visibility.Collapsed;
+            TargetPasswordBox.Visibility = Visibility.Visible;
+            TargetEyeToggle.IsChecked = false;
+            TargetEyeToggle.ToolTip = "显示密码";
+
+            ProxyPasswordReveal.Text = proxyPwd;
+            ProxyPasswordReveal.Visibility = Visibility.Collapsed;
+            ProxyPasswordBox.Visibility = Visibility.Visible;
+            ProxyEyeToggle.IsChecked = false;
+            ProxyEyeToggle.ToolTip = "显示密码";
         }
         finally
         {
@@ -73,7 +102,7 @@ public partial class ProfileEditor : UserControl
         _syncingProxySource = true;
         try
         {
-            ProxySourceBox.SelectedIndex = _vm?.SelectedProfile is { UseGlobalProxy: true } ? 1 : 0;
+            RebuildProxySourceItems();
             UpdateProxySourceUi();
         }
         finally
@@ -82,11 +111,78 @@ public partial class ProfileEditor : UserControl
         }
     }
 
+    /// <summary>
+    /// 全局代理增删、或名称 / 类型 / 地址改过之后由主窗口调用：重建下拉项与只读展示。
+    /// 选中项一律按主机里记的 UseGlobalProxy / GlobalProxyId 反推，不留旧下标
+    /// （删掉一条之后旧下标会指到别的代理上）。下拉正展开时跳过，免得用户点一半被抽走。
+    /// </summary>
+    public void RefreshProxySources()
+    {
+        if (ProxySourceBox.IsDropDownOpen)
+        {
+            return;
+        }
+
+        SyncProxySource();
+    }
+
+    /// <summary>
+    /// 下拉项：第一项「自定义代理配置」，后面按 UiState.GlobalProxies 逐条列出来
+    /// （标签 = 全局代理名称 + 摘要）。选中项由主机的 UseGlobalProxy / GlobalProxyId 反推。
+    /// </summary>
+    private void RebuildProxySourceItems()
+    {
+        var globals = ProxySettings.GlobalProxies;
+
+        ProxySourceBox.Items.Clear();
+        ProxySourceBox.Items.Add(new ComboBoxItem { Content = "自定义代理配置", Tag = "custom" });
+
+        for (var i = 0; i < globals.Count; i++)
+        {
+            var proxy = globals[i];
+            ProxySourceBox.Items.Add(new ComboBoxItem
+            {
+                // 名称优先（留空时 DisplayName 自动退回「全局代理 N」）
+                Content = $"{proxy.DisplayName}（{proxy.Summary}）",
+                Tag = proxy.Id
+            });
+        }
+
+        var profile = _vm?.SelectedProfile;
+        if (profile is not { UseGlobalProxy: true })
+        {
+            ProxySourceBox.SelectedIndex = 0;
+            return;
+        }
+
+        // 用实际生效的那条反推下标：Id 为空或已失效时 FindGlobal 会退回第一条
+        var effective = ProxySettings.FindGlobal(profile.GlobalProxyId);
+        var index = 0;
+        for (var i = 0; i < globals.Count; i++)
+        {
+            if (ReferenceEquals(globals[i], effective))
+            {
+                index = i + 1;
+                break;
+            }
+        }
+
+        ProxySourceBox.SelectedIndex = index;
+    }
+
+    /// <summary>自检用：读出「代理来源」下拉里每一行的文字（确认显示的是全局代理名称，而不是序号）。</summary>
+    internal IReadOnlyList<string> ProxySourceTexts =>
+        ProxySourceBox.Items.OfType<ComboBoxItem>()
+            .Select(item => item.Content?.ToString() ?? string.Empty)
+            .ToList();
+
+    /// <summary>自检用：展开 / 收起「代理来源」下拉，便于截图核对。</summary>
+    internal void SetProxySourceDropDown(bool open) => ProxySourceBox.IsDropDownOpen = open;
+
     private void UpdateProxySourceUi()
     {
-        var useGlobal = ProxySourceBox.SelectedIndex == 1;
+        var useGlobal = ProxySourceBox.SelectedIndex > 0;
         CustomProxyPanel.Visibility = useGlobal ? Visibility.Collapsed : Visibility.Visible;
-        GlobalProxyHint.Visibility = useGlobal ? Visibility.Visible : Visibility.Collapsed;
         GlobalProxyPanel.Visibility = useGlobal ? Visibility.Visible : Visibility.Collapsed;
 
         if (!useGlobal)
@@ -94,12 +190,18 @@ public partial class ProfileEditor : UserControl
             return;
         }
 
-        // 走全局代理时展示全局配置（只读）：真正要改去顶栏「全局设置」
-        if (ProxySettings.GlobalFallback is not { } g)
+        // 走全局代理时展示选中的那条（只读）：真正要改去顶栏「全局设置」
+        var profile = _vm?.SelectedProfile;
+        if (profile is null || ProxySettings.FindGlobal(profile.GlobalProxyId) is not { } g)
         {
-            GlobalProxyHint.Text = "全局代理配置暂不可读，请打开顶栏「全局设置」查看。";
+            GlobalProxyNameText.Text = "全局代理配置";
+            GlobalProxyTypeText.Text = "全局代理配置暂不可读，请打开顶栏「全局设置」查看。";
+            GlobalProxyAddressText.Text = string.Empty;
+            GlobalProxyAccountText.Text = string.Empty;
             return;
         }
+
+        GlobalProxyNameText.Text = $"{g.DisplayName}（只读，在「全局设置」里修改）";
 
         var typeLabel = _vm?.ProxyTypeOptions?.FirstOrDefault(o => Equals(o.Value, g.Type))?.Label ?? g.Type.ToString();
         GlobalProxyTypeText.Text = "代理类型：" + (g.IsProxyEnabled ? typeLabel : "不使用代理（直连）");
@@ -110,10 +212,6 @@ public partial class ProfileEditor : UserControl
             ? "账号：" + (string.IsNullOrEmpty(g.UserName) ? "（空）" : g.UserName)
                 + "；密码：" + (string.IsNullOrEmpty(g.Password) ? "未设置" : "已设置")
             : "账号 / 密码：—";
-        GlobalProxyRemoteDnsText.Text = g.IsProxyEnabled
-            ? "由代理解析目标域名：" + (g.RemoteDns ? "开" : "关")
-            : "由代理解析目标域名：—";
-        GlobalProxyTimeoutText.Text = $"连接超时：{g.ConnectTimeoutSeconds} 秒";
     }
 
     private void OnProxySourceChanged(object sender, SelectionChangedEventArgs e)
@@ -123,10 +221,15 @@ public partial class ProfileEditor : UserControl
             return;
         }
 
-        var useGlobal = ProxySourceBox.SelectedIndex == 1;
-        if (profile.UseGlobalProxy != useGlobal)
+        var index = ProxySourceBox.SelectedIndex;
+        var useGlobal = index > 0;
+        var globals = ProxySettings.GlobalProxies;
+        var proxyId = useGlobal && index - 1 < globals.Count ? globals[index - 1].Id : string.Empty;
+
+        if (profile.UseGlobalProxy != useGlobal || profile.GlobalProxyId != proxyId)
         {
             profile.UseGlobalProxy = useGlobal;
+            profile.GlobalProxyId = proxyId;
             _vm.Save();
         }
 
@@ -159,36 +262,64 @@ public partial class ProfileEditor : UserControl
         }
     }
 
-    private void OnClearCredentialClick(object sender, RoutedEventArgs e)
+    // ================= 密码明文切换（小眼睛） =================
+
+    private void OnTargetEyeClicked(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(TargetPasswordBox, TargetPasswordReveal, TargetEyeToggle);
+
+    private void OnProxyEyeClicked(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(ProxyPasswordBox, ProxyPasswordReveal, ProxyEyeToggle);
+
+    /// <summary>点小眼睛：明文态与密码态互相切换，两边内容保持同步。</summary>
+    private void TogglePasswordVisibility(PasswordBox box, TextBox reveal, ToggleButton toggle)
     {
-        if (_vm?.SelectedProfile is not { } profile)
+        _syncingPassword = true;
+        try
+        {
+            if (toggle.IsChecked == true)
+            {
+                reveal.Text = box.Password;
+                reveal.Visibility = Visibility.Visible;
+                box.Visibility = Visibility.Collapsed;
+                toggle.ToolTip = "隐藏密码";
+            }
+            else
+            {
+                box.Password = reveal.Text;
+                box.Visibility = Visibility.Visible;
+                reveal.Visibility = Visibility.Collapsed;
+                toggle.ToolTip = "显示密码";
+            }
+        }
+        finally
+        {
+            _syncingPassword = false;
+        }
+    }
+
+    private void OnTargetPasswordRevealChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingPassword)
         {
             return;
         }
 
-        var target = profile.CredentialTarget;
-
-        if (!WindowsCredentialStore.RdpCredentialExists(profile.EffectiveLoopbackAddress))
+        if (_vm?.SelectedProfile is { } profile)
         {
-            MessageBox.Show($"本机没有找到凭据条目 {target}。", "清除凭据",
-                MessageBoxButton.OK, MessageBoxImage.Information);
+            profile.Password = TargetPasswordReveal.Text;
+        }
+    }
+
+    private void OnProxyPasswordRevealChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingPassword)
+        {
             return;
         }
 
-        if (MessageBox.Show(
-                $"要删除本机保存的凭据 {target} 吗？\n\n删除后用系统 mstsc 打开时会重新提示输入密码。",
-                "清除凭据", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (_vm?.SelectedProfile is { } profile)
         {
-            return;
-        }
-
-        if (WindowsCredentialStore.DeleteRdpCredential(profile.EffectiveLoopbackAddress))
-        {
-            _vm.Log(TunnelLogLevel.Info, $"已删除 Windows 凭据 {target}。");
-        }
-        else
-        {
-            _vm.Log(TunnelLogLevel.Error, $"删除 Windows 凭据 {target} 失败。");
+            profile.Proxy.Password = ProxyPasswordReveal.Text;
         }
     }
 

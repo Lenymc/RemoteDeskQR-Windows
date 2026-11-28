@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -278,6 +279,25 @@ public partial class App : Application
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
                 _ = RunUiTestStatusAsync(testProfile, testReport);
+            }));
+
+            return;
+        }
+
+        // 隐藏诊断开关，用于验证配置页「代理来源」下拉显示的是全局代理名称：
+        //   RemoteDeskQR.exe --ui-proxy <报告路径>
+        var proxyIdx = Array.FindIndex(e.Args, a =>
+            a.Equals("--ui-proxy", StringComparison.OrdinalIgnoreCase));
+        if (proxyIdx >= 0)
+        {
+            _isSmokeTest = true;
+            var proxyReport = proxyIdx + 1 < e.Args.Length
+                ? e.Args[proxyIdx + 1]
+                : Path.Combine(Path.GetTempPath(), "remotedesk-proxy.txt");
+
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                _ = RunUiProxyAsync(proxyReport);
             }));
 
             return;
@@ -1763,6 +1783,14 @@ public partial class App : Application
             var restoreOk = window.StateForTest != WindowState.Minimized;
             report.AppendLine($"RESTORED_BY_HOTKEY={restoreOk}");
 
+            // 1.5) 轮询切换热键：注册上了没有；没有会话时按一下不能崩，也不该动窗口状态
+            var cycleRegistered = window.CycleHotkeyRegisteredForTest;
+            report.AppendLine($"CYCLE_REGISTERED={cycleRegistered}");
+            window.SimulateHotkeyForTest(window.CycleHotkeyIdForTest);
+            await Task.Delay(300);
+            var cycleSafe = window.StateForTest != WindowState.Minimized;
+            report.AppendLine($"CYCLE_NO_SESSION_SAFE={cycleSafe}");
+
             // 2) 改成自定义组合：注册要成功，并且新组合立刻能用
             var error = window.SetHotkeysForTest("Ctrl+Shift+F9", "Ctrl+Alt+Break");
             report.AppendLine($"CUSTOM_REGISTERED={error is null}");
@@ -1781,22 +1809,28 @@ public partial class App : Application
             window.SimulateHotkeyForTest(window.MinimizeHotkeyIdForTest);
             await Task.Delay(900);
 
-            // 3) 全局设置标签页本身：此时两条热键都是真实的组合，截一张看排版
+            // 3) 全局设置标签页本身：此时三条热键都是真实的组合，截一张看排版
             window.OpenSettingsForTest();
             await Task.Delay(800);
             report.AppendLine(
                 $"SHOT_SETTINGS={CaptureScreen(window, Path.ChangeExtension(reportPath, ".settings.png"))}");
+
+            // 再滚到底，把「全局快捷键」区一起拍下来核对排版
+            window.ScrollSettingsToEndForTest();
+            await Task.Delay(500);
+            report.AppendLine(
+                $"SHOT_SETTINGS_BOTTOM={CaptureScreen(window, Path.ChangeExtension(reportPath, ".settings-bottom.png"))}");
             window.CloseSettingsForTest();
 
             // 4) 允许「不要热键」：空串应解析成不注册，而不是回落到默认值
-            var disableError = window.SetHotkeysForTest(string.Empty, string.Empty);
+            var disableError = window.SetHotkeysForTest(string.Empty, string.Empty, string.Empty);
             report.AppendLine($"DISABLE_APPLIED={disableError is null}");
             report.AppendLine($"HOTKEY_DISABLED={window.HotkeyStateForTest}");
-            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none";
+            var disabledOk = window.HotkeyStateForTest == "min=none;esc=none;cycle=none";
 
             var pass = minOk && restoreOk && error is null && saved == "Ctrl+Shift+F9"
-                       && customMinOk && disabledOk;
-
+                       && customMinOk && disabledOk
+                       && cycleRegistered && cycleSafe;
             report.AppendLine($"RESULT={(pass ? "ok" : "fail")}");
             TryWrite(reportPath, report.ToString());
         }
@@ -1880,6 +1914,53 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// 自检用：打开配置页，读「代理来源」下拉里每行文字，并把下拉展开截一张图。
+    /// 用来确认显示的是全局代理的自定义名称，而不是「全局代理 1 / 2」这种序号。
+    /// </summary>
+    private async Task RunUiProxyAsync(string reportPath)
+    {
+        var report = new StringBuilder();
+
+        try
+        {
+            var window = new MainWindow
+            {
+                SuppressConfigSave = true,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Topmost = true
+            };
+
+            window.Show();
+            window.Activate();
+            window.UpdateLayout();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            await Task.Delay(700);
+
+            report.AppendLine(window.TestProxySourceItems());
+            report.AppendLine(
+                $"SCREENSHOT_PROXY_PAGE={CaptureScreen(window, Path.ChangeExtension(reportPath, ".proxy.png"))}");
+
+            window.SetProxySourceDropDownForTest(true);
+            await Task.Delay(500);
+            report.AppendLine(
+                $"SCREENSHOT_PROXY_DROPDOWN={CaptureScreen(window, Path.ChangeExtension(reportPath, ".proxy-open.png"))}");
+            window.SetProxySourceDropDownForTest(false);
+
+            TryWrite(reportPath, report.ToString());
+            window.Close();
+            Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            report.AppendLine($"PROXY=exception: {ex.Message}");
+            TryWrite(reportPath, report.ToString());
+            Shutdown(6);
+        }
+    }
+
     private void RunSmokeTest(string outputPath)
     {
         var buffer = new StringWriter();
@@ -1950,6 +2031,7 @@ public partial class App : Application
             var report = new StringBuilder();
             report.AppendLine("XAML_LOAD=ok");
             report.AppendLine($"BINDING_ERRORS={count}");
+            report.AppendLine($"GLOBALIZATION={DescribeGlobalizationMode()}");
             report.AppendLine($"SCREENSHOT={screenshotNote}");
             if (count > 0)
             {
@@ -2018,6 +2100,37 @@ public partial class App : Application
         {
             return $"failed: {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// 自检用：确认部署目录的 runtimeconfig.json 真的带着 UseNls 开关（Issue #1 的 ICU 启动崩溃就走这条），
+    /// 顺带打出当前文化，用来确认改用 NLS 后中文环境没受影响。
+    /// </summary>
+    private static string DescribeGlobalizationMode()
+    {
+        string mode;
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "RemoteDeskQR.runtimeconfig.json");
+            if (!File.Exists(path))
+            {
+                mode = "no-runtimeconfig";
+            }
+            else if (File.ReadAllText(path).Contains("\"System.Globalization.UseNls\": true", StringComparison.Ordinal))
+            {
+                mode = "UseNls";
+            }
+            else
+            {
+                mode = "not-set";
+            }
+        }
+        catch (Exception ex)
+        {
+            mode = "error:" + ex.GetType().Name;
+        }
+
+        return $"{mode}|culture={CultureInfo.CurrentCulture.Name}|ui={CultureInfo.CurrentUICulture.Name}";
     }
 
     private static void TryWrite(string path, string content)

@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using RemoteDesk.Core.Models;
 using RemoteDesk.Core.Proxy;
+using RemoteDesk.Core.Tunnel;
 
 namespace RemoteDesk.Core.Rdp;
 
@@ -96,5 +98,234 @@ public static class ConnectivityTester
     {
         sw.Stop();
         return new Result(false, message + "\n\n" + string.Join('\n', steps), sw.Elapsed, steps);
+    }
+
+    /// <summary>
+    /// 端到端连通性结果。四个阶段全通才算 <see cref="Success"/>：
+    /// 本机 → 隧道 → 代理（认证 / CONNECT）→ 远程主机的 RDP 服务。
+    /// </summary>
+    /// <param name="RttMilliseconds">客户端 ↔ 远程主机的往返时延（X.224 握手往返），失败为 null。</param>
+    /// <param name="SetupMilliseconds">建链耗时（本机连隧道 → 经代理到达目标），失败为 null。</param>
+    public sealed record EndToEndResult(bool Success, string Message, IReadOnlyList<string> Steps,
+        int? RttMilliseconds, int? SetupMilliseconds)
+    {
+        public string Summary =>
+            Success
+                ? $"延时 {RttMilliseconds} ms · 建链 {SetupMilliseconds} ms"
+                : "未通过";
+    }
+
+    // 与 App 侧 RdpSecurityNegotiation 里那份完全一致：TPKT(4) + X.224 CR(7) + RDP_NEG_REQ(8)。
+    // X.224 的 class 字节必须是 0x00（写 0x01 会被服务器 RST）。
+    private static readonly byte[] X224ConnectionRequest =
+    {
+        0x03, 0x00, 0x00, 0x13,
+        0x0E, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x08, 0x00,
+        0x0B, 0x00, 0x00, 0x00
+    };
+
+    /// <summary>
+    /// 端到端探测：本机 → 隧道 → 代理 → 远程主机，四段都通才算通。
+    ///
+    /// 与 <see cref="TestAsync"/> 的差别正是「准不准」的关键：
+    /// 1) 走的是真正给 RDP 控件用的那条隧道（TunnelServer），代理认证、CONNECT 全部按实际路径执行；
+    /// 2) 通道建立后还要和远端做一次 X.224 握手——只有 RDP 服务真的回话才判通，
+    ///    「端口开着但服务没起来 / 端口上不是 RDP」不会再被误判成可用；
+    /// 3) 延时取这次握手的往返时间，是客户端 ↔ 远程主机的 RTT；建链耗时单独给，
+    ///    两者分开报，不会把代理拨号的时间混进时延里。
+    /// </summary>
+    public static async Task<EndToEndResult> TestEndToEndAsync(ProxySettings proxy, string host, int port,
+        string? bindAddress = null, CancellationToken cancellationToken = default)
+    {
+        var steps = new List<string>();
+        var channelReady = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dialFailed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dialErrors = new List<string>();
+        TunnelServer? tunnel = null;
+
+        try
+        {
+            IProxyConnector connector;
+            try
+            {
+                connector = ProxyConnectorFactory.Create(proxy);
+            }
+            catch (Exception ex)
+            {
+                return EndFail(steps, $"代理配置无效：{ex.Message}");
+            }
+
+            var setupSw = Stopwatch.StartNew();
+            try
+            {
+                tunnel = TunnelServer.Start(connector, host, port, 0, bindAddress);
+            }
+            catch (Exception ex)
+            {
+                return EndFail(steps, $"本机隧道启动失败：{ex.Message}");
+            }
+
+            tunnel.Log += (_, e) =>
+            {
+                if (e.Level != TunnelLogLevel.Error)
+                {
+                    return;
+                }
+
+                lock (dialErrors)
+                {
+                    dialErrors.Add(e.Message);
+                }
+
+                // 建链一失败就立刻收工，不要干等满超时
+                dialFailed.TrySetResult(e.Message);
+            };
+
+            tunnel.ChannelEstablished += (_, index) => channelReady.TrySetResult(index);
+            steps.Add($"① 本机隧道已就绪：{tunnel.BindAddress}:{tunnel.LocalPort}");
+
+            using var client = new TcpClient();
+            try
+            {
+                await client.ConnectAsync(System.Net.IPAddress.Parse(tunnel.BindAddress), tunnel.LocalPort,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return EndFail(steps, $"卡在「本机 → 隧道」：{ex.Message}");
+            }
+
+            steps.Add("② 本机 → 隧道 已接通");
+
+            // 等隧道把这条本地连接经代理打通到目标；建立失败会在这里暴露
+            var dialTimeoutMs = Math.Max(5000, proxy.ConnectTimeoutSeconds * 1000 + 4000);
+            var ready = await Task.WhenAny(channelReady.Task, dialFailed.Task,
+                Task.Delay(dialTimeoutMs, cancellationToken)).ConfigureAwait(false);
+
+            if (ready == dialFailed.Task)
+            {
+                steps.Add("③ 隧道 → 代理 → 目标 未建立");
+                return EndFail(steps,
+                    $"卡在「隧道 → 代理 → 远程主机 {host}:{port}」：\n{StripDialPrefix(dialFailed.Task.Result)}");
+            }
+
+            if (ready != channelReady.Task)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                string detail;
+                lock (dialErrors)
+                {
+                    detail = dialErrors.Count > 0 ? dialErrors[^1] : string.Empty;
+                }
+
+                if (string.IsNullOrEmpty(detail) && tunnel.LastDialError is { } last)
+                {
+                    detail = last;
+                }
+
+                steps.Add("③ 隧道 → 代理 → 目标 未建立");
+                return EndFail(steps,
+                    $"卡在「隧道 → 代理 → 远程主机 {host}:{port}」："
+                    + (string.IsNullOrEmpty(detail) ? "通道在超时时间内没有建立" : detail));
+            }
+
+            setupSw.Stop();
+            var channelIndex = channelReady.Task.Result;
+            steps.Add(proxy.Type == ProxyType.None
+                ? $"③ 隧道 → 目标 {host}:{port} TCP 已打通（#{channelIndex}，{setupSw.ElapsedMilliseconds} ms）"
+                : $"③ 隧道 → {connector.DisplayName} → {host}:{port} 已打通（#{channelIndex}，{setupSw.ElapsedMilliseconds} ms）");
+
+            // 只有 RDP 服务回话才算通：发一次 X.224 连接请求，等它的连接确认
+            var stream = client.GetStream();
+
+            var rttSw = Stopwatch.StartNew();
+            await stream.WriteAsync(X224ConnectionRequest, cancellationToken).ConfigureAwait(false);
+            var buffer = new byte[64];
+            var filled = await ReadUpToAsync(stream, buffer, 11, 8000, cancellationToken).ConfigureAwait(false);
+            rttSw.Stop();
+
+            if (filled < 11)
+            {
+                steps.Add($"④ 目标 {host}:{port} 没有回应 RDP 握手（收到 {filled} 字节）");
+                return EndFail(steps,
+                    $"通道已建立，但远程主机 {host}:{port} 上的 RDP 服务没有回应握手——"
+                    + "端口可能是通的，但服务没起来、被中间设备截断，或该端口不是远程桌面。");
+            }
+
+            if (buffer[5] != 0xD0)
+            {
+                steps.Add($"④ 目标 {host}:{port} 有响应，但 X.224 代码是 0x{buffer[5]:X2}");
+                return EndFail(steps,
+                    $"通道已建立，但 {host}:{port} 回的不是 RDP 连接确认（X.224 代码 0x{buffer[5]:X2}），"
+                    + "该端口上跑的可能不是远程桌面服务。");
+            }
+
+            var rtt = (int)Math.Round(rttSw.Elapsed.TotalMilliseconds);
+            steps.Add($"④ 远程主机的 RDP 服务已回应握手，往返 {rtt} ms");
+
+            return new EndToEndResult(true,
+                $"成功：本机 → 隧道 → {(proxy.Type == ProxyType.None ? "直连" : connector.DisplayName)} → {host}:{port} 全链路可用\n"
+                + string.Join('\n', steps),
+                steps, rtt, (int)Math.Round(setupSw.Elapsed.TotalMilliseconds));
+        }
+        catch (OperationCanceledException)
+        {
+            return EndFail(steps, "探测已取消");
+        }
+        catch (Exception ex)
+        {
+            return EndFail(steps, $"探测失败：{ex.Message}");
+        }
+        finally
+        {
+            if (tunnel is not null)
+            {
+                await tunnel.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static EndToEndResult EndFail(List<string> steps, string message)
+        => new(false, message + "\n\n" + string.Join('\n', steps), steps.ToArray(), null, null);
+
+    /// <summary>隧道日志是「#1 建立通道失败：原因」，界面上只留原因。</summary>
+    private static string StripDialPrefix(string message)
+    {
+        var index = message.IndexOf('：');
+        return message.StartsWith('#') && index >= 0 && index + 1 < message.Length
+            ? message[(index + 1)..].Trim()
+            : message;
+    }
+
+    /// <summary>按长度读满；超时就把已收到的字节交回去，由调用方判断是「没回应」还是「回的不对」。</summary>
+    private static async Task<int> ReadUpToAsync(NetworkStream stream, byte[] buffer, int wanted,
+        int timeoutMs, CancellationToken cancellationToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeoutMs);
+
+        var filled = 0;
+        try
+        {
+            while (filled < wanted)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(filled, wanted - filled), cts.Token)
+                    .ConfigureAwait(false);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                filled += read;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // 读超时：把已有的字节带回去
+        }
+
+        return filled;
     }
 }

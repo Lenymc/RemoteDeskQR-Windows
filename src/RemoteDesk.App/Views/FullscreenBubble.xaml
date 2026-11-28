@@ -36,6 +36,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ToolBg" Property="Background" Value="#FFE9EEF8" />
                             </Trigger>
+                            <!-- 置灰项：鼠标划过也不高亮，保持"不可点"的观感 -->
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="ToolBg" Property="Background" Value="Transparent" />
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
