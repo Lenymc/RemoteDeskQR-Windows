@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using RemoteDesk.App.ViewModels;
 using RemoteDesk.Core.Models;
 
@@ -67,8 +68,23 @@ public partial class ProfileEditor : UserControl
         _syncingPassword = true;
         try
         {
-            TargetPasswordBox.Password = _vm?.SelectedProfile?.Password ?? string.Empty;
-            ProxyPasswordBox.Password = _vm?.SelectedProfile?.Proxy.Password ?? string.Empty;
+            var targetPwd = _vm?.SelectedProfile?.Password ?? string.Empty;
+            var proxyPwd = _vm?.SelectedProfile?.Proxy.Password ?? string.Empty;
+            TargetPasswordBox.Password = targetPwd;
+            ProxyPasswordBox.Password = proxyPwd;
+
+            // 换配置时一律回到密码态，避免上一条的明文残留
+            TargetPasswordReveal.Text = targetPwd;
+            TargetPasswordReveal.Visibility = Visibility.Collapsed;
+            TargetPasswordBox.Visibility = Visibility.Visible;
+            TargetEyeToggle.IsChecked = false;
+            TargetEyeToggle.ToolTip = "显示密码";
+
+            ProxyPasswordReveal.Text = proxyPwd;
+            ProxyPasswordReveal.Visibility = Visibility.Collapsed;
+            ProxyPasswordBox.Visibility = Visibility.Visible;
+            ProxyEyeToggle.IsChecked = false;
+            ProxyEyeToggle.ToolTip = "显示密码";
         }
         finally
         {
@@ -243,6 +259,67 @@ public partial class ProfileEditor : UserControl
         if (_vm?.SelectedProfile is { } profile)
         {
             profile.Proxy.Password = ProxyPasswordBox.Password;
+        }
+    }
+
+    // ================= 密码明文切换（小眼睛） =================
+
+    private void OnTargetEyeClicked(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(TargetPasswordBox, TargetPasswordReveal, TargetEyeToggle);
+
+    private void OnProxyEyeClicked(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(ProxyPasswordBox, ProxyPasswordReveal, ProxyEyeToggle);
+
+    /// <summary>点小眼睛：明文态与密码态互相切换，两边内容保持同步。</summary>
+    private void TogglePasswordVisibility(PasswordBox box, TextBox reveal, ToggleButton toggle)
+    {
+        _syncingPassword = true;
+        try
+        {
+            if (toggle.IsChecked == true)
+            {
+                reveal.Text = box.Password;
+                reveal.Visibility = Visibility.Visible;
+                box.Visibility = Visibility.Collapsed;
+                toggle.ToolTip = "隐藏密码";
+            }
+            else
+            {
+                box.Password = reveal.Text;
+                box.Visibility = Visibility.Visible;
+                reveal.Visibility = Visibility.Collapsed;
+                toggle.ToolTip = "显示密码";
+            }
+        }
+        finally
+        {
+            _syncingPassword = false;
+        }
+    }
+
+    private void OnTargetPasswordRevealChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingPassword)
+        {
+            return;
+        }
+
+        if (_vm?.SelectedProfile is { } profile)
+        {
+            profile.Password = TargetPasswordReveal.Text;
+        }
+    }
+
+    private void OnProxyPasswordRevealChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingPassword)
+        {
+            return;
+        }
+
+        if (_vm?.SelectedProfile is { } profile)
+        {
+            profile.Proxy.Password = ProxyPasswordReveal.Text;
         }
     }
 

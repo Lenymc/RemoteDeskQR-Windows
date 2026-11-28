@@ -13,6 +13,39 @@
         <Style TargetType="PasswordBox" BasedOn="{StaticResource CompactPasswordBox}" />
         <Style TargetType="ComboBox" BasedOn="{StaticResource CompactComboBox}" />
 
+        <!-- 密码框右侧的小眼睛：未按下显示眼睛，按下显示斜线（明文可见） -->
+        <Style x:Key="EyeToggle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border Background="Transparent" Padding="3">
+                            <Grid Width="16" Height="16">
+                                <Path x:Name="Eye" Fill="#8A94A3" Stretch="Uniform"
+                                      Data="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z" />
+                                <Path x:Name="Slash" Stroke="#8A94A3" StrokeThickness="2"
+                                      Stretch="Uniform" Data="M2,2 L22,22" Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Slash" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Eye" Property="Fill" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="Slash" Property="Stroke" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="TabControl">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -128,8 +161,21 @@
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0"
                                      Text="{Binding SelectedProfile.UserName, UpdateSourceTrigger=PropertyChanged}" />
-                            <PasswordBox Grid.Column="2" x:Name="TargetPasswordBox"
-                                         PasswordChanged="OnTargetPasswordChanged" />
+                            <Grid Grid.Column="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="26" />
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name="TargetPasswordBox"
+                                             PasswordChanged="OnTargetPasswordChanged" />
+                                <TextBox x:Name="TargetPasswordReveal" Grid.Column="0"
+                                         Visibility="Collapsed"
+                                         TextChanged="OnTargetPasswordRevealChanged" />
+                                <ToggleButton x:Name="TargetEyeToggle" Grid.Column="1"
+                                              Style="{StaticResource EyeToggle}"
+                                              ToolTip="显示密码"
+                                              Click="OnTargetEyeClicked" />
+                            </Grid>
                         </Grid>
 
                         <TextBlock Text="备注" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
@@ -192,8 +238,21 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBox Grid.Column="0"
                                                  Text="{Binding SelectedProfile.Proxy.UserName, UpdateSourceTrigger=PropertyChanged}" />
-                                        <PasswordBox Grid.Column="2" x:Name="ProxyPasswordBox"
-                                                     PasswordChanged="OnProxyPasswordChanged" />
+                                        <Grid Grid.Column="2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="26" />
+                                            </Grid.ColumnDefinitions>
+                                            <PasswordBox x:Name="ProxyPasswordBox"
+                                                         PasswordChanged="OnProxyPasswordChanged" />
+                                            <TextBox x:Name="ProxyPasswordReveal" Grid.Column="0"
+                                                     Visibility="Collapsed"
+                                                     TextChanged="OnProxyPasswordRevealChanged" />
+                                            <ToggleButton x:Name="ProxyEyeToggle" Grid.Column="1"
+                                                          Style="{StaticResource EyeToggle}"
+                                                          ToolTip="显示密码"
+                                                          Click="OnProxyEyeClicked" />
+                                        </Grid>
                                     </Grid>
                                 </StackPanel>
                             </Grid>
