@@ -25,7 +25,7 @@ namespace RemoteDesk.App;
 public partial class MainWindow : Window
 {
     /// <summary>标题栏显示的版本号，与发布 tag 保持一致。</summary>
-    private const string AppVersion = "v1.11.28b";
+    private const string AppVersion = "v1.11.28c";
 
     private static readonly object ConfigTabKey = new();
 

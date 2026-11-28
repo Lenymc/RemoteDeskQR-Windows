@@ -153,29 +153,24 @@
                         </Grid>
 
                         <TextBlock Text="用户名 / 密码" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
-                        <Grid Width="440" HorizontalAlignment="Left">
+                        <Grid Width="470" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="26" />
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0"
                                      Text="{Binding SelectedProfile.UserName, UpdateSourceTrigger=PropertyChanged}" />
-                            <Grid Grid.Column="2">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="26" />
-                                </Grid.ColumnDefinitions>
-                                <PasswordBox x:Name="TargetPasswordBox"
-                                             PasswordChanged="OnTargetPasswordChanged" />
-                                <TextBox x:Name="TargetPasswordReveal" Grid.Column="0"
-                                         Visibility="Collapsed"
-                                         TextChanged="OnTargetPasswordRevealChanged" />
-                                <ToggleButton x:Name="TargetEyeToggle" Grid.Column="1"
-                                              Style="{StaticResource EyeToggle}"
-                                              ToolTip="显示密码"
-                                              Click="OnTargetEyeClicked" />
-                            </Grid>
+                            <PasswordBox Grid.Column="2" x:Name="TargetPasswordBox"
+                                         PasswordChanged="OnTargetPasswordChanged" />
+                            <TextBox Grid.Column="2" x:Name="TargetPasswordReveal"
+                                     Visibility="Collapsed"
+                                     TextChanged="OnTargetPasswordRevealChanged" />
+                            <ToggleButton Grid.Column="3" x:Name="TargetEyeToggle"
+                                          Style="{StaticResource EyeToggle}"
+                                          ToolTip="显示密码"
+                                          Click="OnTargetEyeClicked" />
                         </Grid>
 
                         <TextBlock Text="备注" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
@@ -230,29 +225,24 @@
 
                                     <TextBlock Text="代理账号 / 密码" Style="{StaticResource FieldLabel}"
                                                Margin="9,10,0,4" />
-                                    <Grid Width="440" HorizontalAlignment="Left">
+                                    <Grid Width="470" HorizontalAlignment="Left">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="26" />
                                         </Grid.ColumnDefinitions>
                                         <TextBox Grid.Column="0"
                                                  Text="{Binding SelectedProfile.Proxy.UserName, UpdateSourceTrigger=PropertyChanged}" />
-                                        <Grid Grid.Column="2">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="26" />
-                                            </Grid.ColumnDefinitions>
-                                            <PasswordBox x:Name="ProxyPasswordBox"
-                                                         PasswordChanged="OnProxyPasswordChanged" />
-                                            <TextBox x:Name="ProxyPasswordReveal" Grid.Column="0"
-                                                     Visibility="Collapsed"
-                                                     TextChanged="OnProxyPasswordRevealChanged" />
-                                            <ToggleButton x:Name="ProxyEyeToggle" Grid.Column="1"
-                                                          Style="{StaticResource EyeToggle}"
-                                                          ToolTip="显示密码"
-                                                          Click="OnProxyEyeClicked" />
-                                        </Grid>
+                                        <PasswordBox Grid.Column="2" x:Name="ProxyPasswordBox"
+                                                     PasswordChanged="OnProxyPasswordChanged" />
+                                        <TextBox Grid.Column="2" x:Name="ProxyPasswordReveal"
+                                                 Visibility="Collapsed"
+                                                 TextChanged="OnProxyPasswordRevealChanged" />
+                                        <ToggleButton Grid.Column="3" x:Name="ProxyEyeToggle"
+                                                      Style="{StaticResource EyeToggle}"
+                                                      ToolTip="显示密码"
+                                                      Click="OnProxyEyeClicked" />
                                     </Grid>
                                 </StackPanel>
                             </Grid>
