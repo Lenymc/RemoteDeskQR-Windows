@@ -279,11 +279,11 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14,10,16,16">
                         <TextBlock Text="安全" Style="{StaticResource SectionTitle}" Margin="9,0,0,8" />
-                        <CheckBox Content="忽略服务器证书不匹配（经隧道连接时建议开启）"
+                        <CheckBox Content="忽略服务器证书不匹配"
                                   IsChecked="{Binding SelectedProfile.Options.IgnoreServerCertificate}" />
                         <TextBlock Style="{StaticResource Hint}" Margin="20,0,0,8"
                                    MaxWidth="420" HorizontalAlignment="Left"
-                                   Text="隧道入口是 127.0.0.x，而服务器证书签发对象是真实主机名，不开这个选项每次连接都会弹证书警告。开启后等同 authentication level:i:0。" />
+                                   Text="连接地址与服务器证书签发对象不一致时，不开这个选项每次连接都会弹证书警告。开启后等同 authentication level:i:0。" />
 
                         <CheckBox Content="使用网络级别身份验证（CredSSP / NLA）"
                                   IsChecked="{Binding SelectedProfile.Options.EnableNla}" />

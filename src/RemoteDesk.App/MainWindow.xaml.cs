@@ -24,6 +24,9 @@ namespace RemoteDesk.App;
 
 public partial class MainWindow : Window
 {
+    /// <summary>标题栏显示的版本号，与发布 tag 保持一致。</summary>
+    private const string AppVersion = "v1.11.28a";
+
     private static readonly object ConfigTabKey = new();
 
     /// <summary>启动首页（九宫格）。不可关闭，永远排在第一个标签。</summary>
@@ -52,6 +55,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+
+        // 标题栏带上版本号。
+        Title = $"{Title} {AppVersion}";
 
         DataContext = _vm;
         _vm.Load();
@@ -1362,7 +1368,7 @@ public partial class MainWindow : Window
                 try
                 {
                     Clipboard.SetText(endpoint);
-                    FlashStatus($"已复制隧道地址：{endpoint}", true, null);
+                    FlashStatus($"已复制地址：{endpoint}", true, null);
                 }
                 catch (Exception ex)
                 {
@@ -2935,7 +2941,7 @@ public partial class MainWindow : Window
             SessionStatusText.Text = view.StatusText;
             StatusDot.Fill = view.StatusBrush;
             SessionInfo.Text = string.IsNullOrEmpty(view.EndpointText)
-                ? $"{session.Profile.TargetEndpoint} · 隧道 {session.LocalEndpoint}"
+                ? session.Profile.TargetEndpoint
                 : view.EndpointText;
         }
         else
@@ -3520,10 +3526,10 @@ public partial class MainWindow : Window
             {
                 RdpControlUnavailableException =>
                     "本机无法加载内嵌的远程桌面控件：已尝试所有已注册版本，均未成功。\n"
-                    + "可点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效。",
+                    + "可点「用系统远程桌面打开」改用系统自带 mstsc 连接同一台主机。",
                 COMException =>
                     "本机内嵌远程桌面控件激活失败（COM 类工厂不可用）。\n"
-                    + "可点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效。",
+                    + "可点「用系统远程桌面打开」改用系统自带 mstsc 连接同一台主机。",
                 _ => ex.Message
             };
 

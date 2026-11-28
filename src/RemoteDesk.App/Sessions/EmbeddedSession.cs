@@ -485,7 +485,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         if (!ComDyn.TrySet(ocx, "Server", tunnel.BindAddress))
         {
             throw new InvalidOperationException(
-                $"当前系统的远程桌面控件不支持设置 Server，无法指向本地隧道 {LocalEndpoint}。"
+                "当前系统的远程桌面控件不支持设置 Server，无法指向目标主机。"
                 + "请点「用系统远程桌面打开」改用系统自带 mstsc。");
         }
 
@@ -504,7 +504,7 @@ public sealed class EmbeddedSession : IAsyncDisposable
         if (portPath is null)
         {
             throw new InvalidOperationException(
-                $"当前系统的远程桌面控件不支持设置端口（RDPPort），无法指向本地隧道 {LocalEndpoint}。"
+                "当前系统的远程桌面控件不支持设置端口（RDPPort），无法指向目标主机。"
                 + "请点「用系统远程桌面打开」改用系统自带 mstsc。");
         }
 
@@ -813,13 +813,13 @@ public sealed class EmbeddedSession : IAsyncDisposable
         var from = _tunnel?.BytesFromTarget ?? 0;
 
         var detail = conns <= 0
-            ? $"本地隧道 {LocalEndpoint} 没有收到任何连接，说明远程桌面控件根本没有拨号"
-              + "（或拨到了默认 3389）。常见原因是该系统的 RDP 控件版本过旧、端口属性不受支持。"
+            ? "远程桌面控件根本没有拨号（或拨到了默认 3389）。"
+              + "常见原因是该系统的 RDP 控件版本过旧、端口属性不受支持。"
             : to <= 0
-                ? $"控件已连上本地隧道（{conns} 个连接）但没有发出数据，RDP 引擎没有启动握手。"
+                ? $"控件已发出连接（{conns} 个）但没有发出数据，RDP 引擎没有启动握手。"
                 : $"控件已发出 {to} 字节，{ConnectTimeoutSeconds} 秒内只收到 {from} 字节，远端未完成握手。";
 
-        return detail + "\n\n请点「用系统远程桌面打开」改用系统自带 mstsc，代理隧道照常生效；"
+        return detail + "\n\n请点「用系统远程桌面打开」改用系统自带 mstsc 连接同一台主机；"
                + "也可把配置目录 logs 文件夹里的日志发回进一步排查。";
     }
 

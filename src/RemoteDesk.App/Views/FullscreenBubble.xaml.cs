@@ -1364,7 +1364,6 @@ public partial class FullscreenBubble : Window
     {
         AddItem("重新连接", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.Reconnect));
         AddItem("断开", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.Disconnect));
-        AddItem("复制隧道地址", false, () => SessionActionChosen?.Invoke(this, BubbleSessionAction.CopyEndpoint));
     }
 
     /// <summary>主窗口应用缩放档位后回灌，二级列表里的选中标记才跟着走。</summary>

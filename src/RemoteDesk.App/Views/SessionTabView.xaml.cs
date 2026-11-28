@@ -70,7 +70,7 @@ public partial class SessionTabView : UserControl
     public void Attach(EmbeddedSession session)
     {
         _session = session;
-        EndpointText = $"{session.Profile.TargetEndpoint} · 隧道 {session.LocalEndpoint}";
+        EndpointText = session.Profile.TargetEndpoint;
 
         _panel = new System.Windows.Forms.Panel
         {
