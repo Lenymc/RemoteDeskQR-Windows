@@ -19,6 +19,19 @@
 
 ---
 
+## 当前版本与依赖组件
+
+| 项目 | 版本 | 说明 |
+| --- | --- | --- |
+| RemoteDeskQR | **v1.11.28i** | 当前发布版本（2026-11-29） |
+| .NET | 10.0（`net10.0-windows`） | 运行时与 UI 框架（WPF + WinForms） |
+| Microsoft RDP ActiveX | `mstscax.dll`（Windows 自带，随系统更新） | 实际承载 RDP 会话的 COM 控件 |
+| 全球化后端 | Windows 原生 NLS | 不依赖任何 `icu*.dll` |
+| 第三方 NuGet 包 | 无 | 未引用任何第三方依赖 |
+| 运行环境 | Windows 10 / 11 x64 | 框架依赖发布，需 .NET 10 桌面运行时 |
+
+安装包见 [Releases](https://github.com/Lenymc/RemoteDeskQR-Windows/releases/latest)。
+
 ## 一、为什么是这个架构
 
 RDP 客户端不能"从零手写"。完整的 RDP 协议栈涉及 X.224 / MCS 连接、CredSSP（NLA）认证、TLS、RDPDR 设备重定向、剪贴板/音频/打印机虚拟通道、RemoteFX 与 AVC444 显示编解码，属于数十人年的工程量（FreeRDP 是团队持续开发十几年的产物）。自己实现的结果只有两种：不稳定，或者功能残缺——都违背"与系统自带完全一致"这个前提。
