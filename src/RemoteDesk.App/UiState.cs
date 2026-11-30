@@ -105,7 +105,7 @@ internal sealed class UiState
 
     /// <summary>
     /// 唤醒中继列表：连接前自动唤醒主机时，经主机当前用的代理请求这些中继发开机魔包。
-    /// 老版本 ui.json 没有这个字段，Load 时补一条默认中继（广播地址取 192.168.43.255）。
+    /// 老版本 ui.json 没有这个字段，Load 时补一条默认中继（广播地址取默认有限广播）。
     /// </summary>
     public List<WakeRelaySettings> WakeRelays { get; set; } = new();
 

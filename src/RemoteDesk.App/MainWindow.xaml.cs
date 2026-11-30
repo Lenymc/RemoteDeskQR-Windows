@@ -26,7 +26,7 @@ namespace RemoteDesk.App;
 public partial class MainWindow : Window
 {
     /// <summary>标题栏显示的版本号，与发布 tag 保持一致。</summary>
-    private const string AppVersion = "v1.11.30a";
+    private const string AppVersion = "v1.11.30b";
 
     private static readonly object ConfigTabKey = new();
 
@@ -2505,7 +2505,7 @@ public partial class MainWindow : Window
             SetBusy(true);
             try
             {
-                await WakeProfileAsync(profile, manual: true);
+                await WakeProfileAsync(profile);
             }
             finally
             {
@@ -3534,97 +3534,156 @@ public partial class MainWindow : Window
     // ================= 连接 / 断开 =================
 
     /// <summary>
-    /// 唤醒主机。manual=true 来自首页右键菜单（不先探测，直接发魔包）；
-    /// manual=false 来自连接流程（探测目标不通才调，发完后轮询等上线）。
-    /// 调用方负责 SetBusy。
+    /// 首页右键「唤醒主机」：不探测、不轮询，只按固定节奏发 3 次开机魔包。调用方负责 SetBusy。
     /// </summary>
-    private async Task<bool> WakeProfileAsync(ConnectionProfile profile, bool manual)
+    private async Task WakeProfileAsync(ConnectionProfile profile)
     {
         var wake = profile.WakeOnLan ??= new WakeOnLanSettings();
-        if (!wake.Enabled && !manual)
-        {
-            return true;   // 没启用自动唤醒，不干预连接流程
-        }
-
         if (wake.Validate() is { } error)
         {
-            if (manual)
+            FlashStatus($"{profile.DisplayTitle} · {error}", false, null);
+            _vm.Log(TunnelLogLevel.Warning, $"跳过唤醒：{error}");
+            return;
+        }
+
+        var ok = await SendMagicPacketsAsync(profile, wake, wake.EffectiveRelay!);
+        FlashStatus($"{profile.DisplayTitle} · {(ok ? "已发出 3 次唤醒请求" : "唤醒请求失败")}", ok, null);
+    }
+
+    /// <summary>间隔 2 秒连发 3 次魔包；返回是否至少一次成功。</summary>
+    private async Task<bool> SendMagicPacketsAsync(ConnectionProfile profile, WakeOnLanSettings wake,
+        WakeRelaySettings relay)
+    {
+        var anyOk = false;
+        var count = WakeOnLanSettings.MagicPacketCount;
+        for (var i = 1; i <= count; i++)
+        {
+            FlashStatus($"{profile.DisplayTitle} · 发送开机魔包 {i}/{count}…", true, null);
+            try
             {
-                FlashStatus($"{profile.DisplayTitle} · {error}", false, null);
+                _vm.Log(TunnelLogLevel.Info,
+                    $"正在唤醒「{profile.DisplayTitle}」（第 {i}/{count} 次，MAC {WakeOnLanSettings.NormalizeMac(wake.MacAddress)}）…");
+                var result = await WakeOnLanClient.WakeAsync(profile.EffectiveProxy, relay, wake.MacAddress);
+                foreach (var step in result.Steps)
+                {
+                    _vm.Log(result.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning,
+                        $"唤醒 {i}/{count}：{step}");
+                }
+
+                anyOk |= result.Success;
+                if (!result.Success)
+                {
+                    _vm.Log(TunnelLogLevel.Error, $"第 {i} 次唤醒请求失败：{result.Message}");
+                }
+            }
+            catch (Exception ex)
+            {
+                _vm.Log(TunnelLogLevel.Error, $"第 {i} 次唤醒异常：{ex.Message}");
             }
 
+            if (i < count)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(WakeOnLanSettings.MagicPacketIntervalSeconds));
+            }
+        }
+
+        return anyOk;
+    }
+
+    /// <summary>
+    /// 连接前的四阶段唤醒编排：探目标 3 次（间隔 5 秒）全不通 → 间隔 2 秒发 3 次魔包 →
+    /// 每 5 秒探 PVE 管理端口直到上线 → 再等 10 秒才继续建 RDP 会话。
+    /// 每一步都在状态栏显示进度；任何失败都不阻断原有连接尝试。
+    /// </summary>
+    private async Task WakeBeforeConnectAsync(ConnectionProfile profile)
+    {
+        var wake = profile.WakeOnLan ??= new WakeOnLanSettings();
+        if (wake.Validate() is { } error)
+        {
             _vm.Log(TunnelLogLevel.Warning, $"跳过唤醒：{error}");
-            return false;
+            FlashStatus($"{profile.DisplayTitle} · 唤醒配置不完整：{error}", false, null);
+            return;
         }
 
         var relay = wake.EffectiveRelay!;
-        try
+        var proxy = profile.EffectiveProxy;
+
+        // ① 目标主机探 3 次（间隔 5 秒），任一通就不唤醒
+        var probeCount = WakeOnLanSettings.TargetProbeCount;
+        for (var i = 1; i <= probeCount; i++)
         {
-            _vm.Log(TunnelLogLevel.Info,
-                $"正在请求唤醒「{profile.DisplayTitle}」（MAC {WakeOnLanSettings.NormalizeMac(wake.MacAddress)}）…");
-            FlashStatus($"{profile.DisplayTitle} · 正在唤醒…", true, null);
-
-            var result = await WakeOnLanClient.WakeAsync(profile.EffectiveProxy, relay, wake.MacAddress);
-            foreach (var step in result.Steps)
+            FlashStatus($"{profile.DisplayTitle} · 探测目标主机 {i}/{probeCount}…", true, null);
+            var probe = await ConnectivityTester.TestAsync(proxy, profile.Host, profile.Port);
+            foreach (var step in probe.Steps)
             {
-                _vm.Log(result.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning, $"唤醒：{step}");
+                _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning,
+                    $"探测 {i}/{probeCount}：{step}");
             }
-
-            if (!result.Success)
-            {
-                _vm.Log(TunnelLogLevel.Error, $"唤醒请求失败：{result.Message}");
-                FlashStatus($"{profile.DisplayTitle} · 唤醒请求失败", false, result.Message);
-                return false;
-            }
-
-            if (manual)
-            {
-                FlashStatus($"{profile.DisplayTitle} · 已发出唤醒请求", true, result.Message);
-                return true;
-            }
-
-            return await WaitForHostOnlineAsync(profile, wake.WaitSeconds);
-        }
-        catch (Exception ex)
-        {
-            _vm.Log(TunnelLogLevel.Error, $"唤醒异常：{ex.Message}");
-            FlashStatus($"{profile.DisplayTitle} · 唤醒异常", false, ex.Message);
-            return false;
-        }
-    }
-
-    /// <summary>唤醒后轮询目标 RDP 端口，直到上线或超时。走同一条代理，与连接用同一条链路。</summary>
-    private async Task<bool> WaitForHostOnlineAsync(ConnectionProfile profile, int waitSeconds)
-    {
-        var sw = Stopwatch.StartNew();
-        var deadline = DateTime.UtcNow.AddSeconds(waitSeconds);
-        var round = 0;
-
-        while (DateTime.UtcNow < deadline)
-        {
-            round++;
-            await Task.Delay(TimeSpan.FromSeconds(5));
-
-            var probe = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
-            var elapsed = (int)Math.Round(sw.Elapsed.TotalSeconds);
 
             if (probe.Success)
             {
+                _vm.Log(TunnelLogLevel.Info, $"目标主机在线（第 {i} 次探测），跳过唤醒");
+                FlashStatus($"{profile.DisplayTitle} · 目标在线，正在连接…", true, null);
+                return;
+            }
+
+            _vm.Log(TunnelLogLevel.Warning,
+                $"目标主机第 {i}/{probeCount} 次探测未通（{probe.ElapsedText}）");
+            if (i < probeCount)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(WakeOnLanSettings.TargetProbeIntervalSeconds));
+            }
+        }
+
+        // ② 全不通：间隔 2 秒发 3 次魔包
+        var sent = await SendMagicPacketsAsync(profile, wake, relay);
+        if (!sent)
+        {
+            FlashStatus($"{profile.DisplayTitle} · 唤醒请求失败，仍尝试连接", false, null);
+        }
+
+        // ③ 每 5 秒探 PVE 管理端口，直到上线或超时
+        var sw = Stopwatch.StartNew();
+        var deadline = DateTime.UtcNow.AddSeconds(wake.WaitSeconds);
+        var round = 0;
+        var pveOnline = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            round++;
+            await Task.Delay(TimeSpan.FromSeconds(WakeOnLanSettings.PveProbeIntervalSeconds));
+
+            var pve = await ConnectivityTester.TestAsync(proxy, wake.PveHost, wake.PvePort);
+            var elapsed = (int)Math.Round(sw.Elapsed.TotalSeconds);
+            if (pve.Success)
+            {
+                pveOnline = true;
                 _vm.Log(TunnelLogLevel.Info,
-                    $"主机「{profile.DisplayTitle}」已上线（第 {round} 次探测，等待 {elapsed} 秒）");
-                FlashStatus($"{profile.DisplayTitle} · 已上线，正在连接…", true, null);
-                return true;
+                    $"PVE {wake.PveHost}:{wake.PvePort} 已上线（第 {round} 次探测，等待 {elapsed} 秒）");
+                FlashStatus($"{profile.DisplayTitle} · PVE 已上线，{WakeOnLanSettings.AfterPveOnlineDelaySeconds} 秒后连接…",
+                    true, null);
+                break;
             }
 
             _vm.Log(TunnelLogLevel.Info,
-                $"等待主机上线：第 {round} 次探测未通（{elapsed}/{waitSeconds} 秒）");
-            FlashStatus($"{profile.DisplayTitle} · 等待开机…（第 {round} 次，{elapsed}/{waitSeconds} 秒）",
-                true, probe.Message);
+                $"等待 PVE 上线：第 {round} 次探测未通（{elapsed}/{wake.WaitSeconds} 秒）");
+            FlashStatus($"{profile.DisplayTitle} · 等待 PVE 上线…（第 {round} 次，{elapsed}/{wake.WaitSeconds} 秒）",
+                true, pve.Message);
         }
 
-        _vm.Log(TunnelLogLevel.Warning,
-            $"等待 {waitSeconds} 秒后主机仍未上线，按原行为仍尝试连接");
-        return false;
+        if (!pveOnline)
+        {
+            _vm.Log(TunnelLogLevel.Warning,
+                $"等待 {wake.WaitSeconds} 秒后 PVE 仍未上线，按原行为仍尝试连接");
+            FlashStatus($"{profile.DisplayTitle} · PVE 未上线，仍尝试连接", false, null);
+            return;
+        }
+
+        // ④ PVE 上线后再等 10 秒（每秒刷新倒计时，避免状态栏 8 秒后自动恢复）
+        for (var left = WakeOnLanSettings.AfterPveOnlineDelaySeconds; left >= 1; left--)
+        {
+            FlashStatus($"{profile.DisplayTitle} · PVE 已上线，{left} 秒后连接 Windows…", true, null);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+        }
     }
 
     private async Task StartSessionAsync(ConnectionProfile profile)
@@ -3651,27 +3710,23 @@ public partial class MainWindow : Window
             _vm.Log(TunnelLogLevel.Info,
                 $"准备连接 {profile.TargetEndpoint}，代理：{connector.DisplayName}");
 
-            // 先探一次：把「本机→代理」和「代理→目标」分开暴露，
-            // 免得 RDP 控件只丢一句笼统的失败。
-            var probe = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
-            foreach (var step in probe.Steps)
+            // 配了开机唤醒：走四阶段编排（探目标 3 次 → 发 3 次魔包 → 探 PVE → 等 10 秒），
+            // 每步都在状态栏报进度。没配：沿用原来的单次探测，只记日志不阻断连接。
+            if (profile.WakeOnLan.Enabled)
             {
-                _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning, $"探测：{step}");
+                await WakeBeforeConnectAsync(profile);
             }
-
-            if (!probe.Success)
+            else
             {
-                _vm.Log(TunnelLogLevel.Warning, $"通道探测未通过（{probe.ElapsedText}）");
-
-                // 目标不通可能是关机：若这台配了开机唤醒，经中继发一次魔包并等它上线。
-                // 唤醒失败/超时不阻断连接——沿用「探测失败仍尝试连接」的原有行为。
-                if (profile.WakeOnLan.Enabled)
+                var probe = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
+                foreach (var step in probe.Steps)
                 {
-                    await WakeProfileAsync(profile, manual: false);
+                    _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning, $"探测：{step}");
                 }
-                else
+
+                if (!probe.Success)
                 {
-                    _vm.Log(TunnelLogLevel.Warning, "这台主机未启用开机唤醒，仍将尝试连接");
+                    _vm.Log(TunnelLogLevel.Warning, $"通道探测未通过（{probe.ElapsedText}），仍将尝试连接");
                 }
             }
 

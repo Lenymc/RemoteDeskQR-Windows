@@ -115,7 +115,7 @@
                 <TextBlock Text="广播地址" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
                 <TextBox Width="440" HorizontalAlignment="Left"
                          Text="{Binding BroadcastAddress, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="PVE 所在网段的广播地址，如 192.168.43.255" />
+                         ToolTip="PVE 所在网段的广播地址，如 /24 网段的 x.x.x.255" />
 
                 <TextBlock Text="等待响应（秒）" Style="{StaticResource FieldLabel}" Margin="0,10,0,4" />
                 <TextBox Width="120" HorizontalAlignment="Left"
