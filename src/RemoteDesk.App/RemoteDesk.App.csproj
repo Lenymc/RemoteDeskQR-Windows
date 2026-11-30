@@ -12,7 +12,7 @@
     <RootNamespace>RemoteDesk.App</RootNamespace>
     <AssemblyName>RemoteDeskQR</AssemblyName>
     <Product>RemoteDeskQR</Product>
-    <!-- 版本号：v1.11.30b，Version 为对应的纯数字形式。 -->
+    <!-- 版本号：v1.11.30c，Version 为对应的纯数字形式。 -->
     <Version>1.11.30</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

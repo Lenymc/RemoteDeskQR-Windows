@@ -23,7 +23,7 @@
 
 | 项目 | 版本 | 说明 |
 | --- | --- | --- |
-| RemoteDeskQR | **v1.11.30b** | 当前发布版本（2026-11-30） |
+| RemoteDeskQR | **v1.11.30c** | 当前发布版本（2026-11-30） |
 | .NET | 10.0（`net10.0-windows`） | 运行时与 UI 框架（WPF + WinForms） |
 | Microsoft RDP ActiveX | `mstscax.dll`（Windows 自带，随系统更新） | 实际承载 RDP 会话的 COM 控件 |
 | 全球化后端 | Windows 原生 NLS | 不依赖任何 `icu*.dll` |
