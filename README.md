@@ -1,6 +1,14 @@
 # RemoteDeskQR — 支持 HTTP / SOCKS 代理、桌面内嵌显示的远程桌面客户端
 
-一款支持 HTTP / SOCKS 代理的 Windows 远程桌面客户端，功能对标系统自带的「远程桌面连接（mstsc）」，区别有两点：
+<p>
+  <a href="https://github.com/Lenymc/RemoteDeskQR-Windows/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Lenymc/RemoteDeskQR-Windows?label=release&color=2ea043"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-0078d4">
+  <img alt=".NET" src="https://img.shields.io/badge/.NET-10-512bd4">
+  <a href="https://github.com/Lenymc/RemoteDeskQR-Windows/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/Lenymc/RemoteDeskQR-Windows"></a>
+  <a href="https://github.com/Lenymc/RemoteDeskQR-Windows/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Lenymc/RemoteDeskQR-Windows?style=social"></a>
+</p>
+
+一个 Windows 桌面程序，功能对标系统自带的「远程桌面连接（mstsc）」，区别有两点：
 
 1. **可以配置 HTTP / SOCKS 代理，通过代理访问内网远程主机**——这是原生 mstsc 做不到的；
 2. **远程画面直接画在程序自己的标签页里**，不弹独立的 mstsc 窗口，可以同时开多个会话来回切换。
@@ -15,7 +23,7 @@
 
 | 项目 | 版本 | 说明 |
 | --- | --- | --- |
-| RemoteDeskQR | **v1.11.28i** | 当前发布版本（2026-11-29） |
+| RemoteDeskQR | **v1.11.30c** | 当前发布版本（2026-11-30） |
 | .NET | 10.0（`net10.0-windows`） | 运行时与 UI 框架（WPF + WinForms） |
 | Microsoft RDP ActiveX | `mstscax.dll`（Windows 自带，随系统更新） | 实际承载 RDP 会话的 COM 控件 |
 | 全球化后端 | Windows 原生 NLS | 不依赖任何 `icu*.dll` |
@@ -225,6 +233,7 @@ Windows 整个 `127.0.0.0/8` 都是回环地址，所以每条连接都能有自
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 双击后进程立刻退出（窗口不出现），报 `Failed to load app-local ICU: icuuc72.dll` 或 `UErrorCode: 2` | 全球化后端走了 ICU：系统自带的 `icu.dll` 是 64.2（.NET 10 要求的版本更高），或 app-local 三件套缺 `icudt72.dll`，或机器上设了 `DOTNET_SYSTEM_GLOBALIZATION_APPLOCALICU` 与本机 DLL 版本冲突 | v1.11.22a 起改用 Windows 原生 NLS，零 `icu*.dll` 依赖。自行维护分支请在 csproj 里加 `<RuntimeHostConfigurationOption Include="System.Globalization.UseNls" Value="true" />`；成因与判定见 [docs/FAQ-ICU-Globalization.md](docs/FAQ-ICU-Globalization.md) |
 | 测试连通性报 407 | 代理要认证，或账号密码错 | 核对代理账号；若代理是 NTLM 认证，客户端不支持 |
 | 测试连通性报 403 | 代理策略禁止 CONNECT 该端口 | 代理侧放行 3389 |
 | 测试连通性报 502 / 504 | 代理连不到目标 | 目标地址/端口错，或目标在代理侧不可达 |

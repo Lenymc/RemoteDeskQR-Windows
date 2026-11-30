@@ -247,6 +247,43 @@
                                 </StackPanel>
                             </Grid>
                         </StackPanel>
+
+                        <!-- ===== 开机唤醒 ===== -->
+                        <Separator Margin="0,16,0,12" />
+                        <TextBlock Text="开机唤醒" FontSize="13" FontWeight="SemiBold" Margin="9,0,0,0" />
+                        <CheckBox x:Name="WakeEnabledBox" Content="连接时若主机未开机，自动唤醒"
+                                  Margin="9,8,0,0"
+                                  IsChecked="{Binding SelectedProfile.WakeOnLan.Enabled, Mode=TwoWay}" />
+                        <TextBlock Text="唤醒中继（在「全局设置」里配置 Debian 地址与广播地址）"
+                                   Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <ComboBox x:Name="WakeRelayBox" Width="440" HorizontalAlignment="Left"
+                                  DisplayMemberPath="DisplayName"
+                                  SelectedValuePath="Id"
+                                  SelectionChanged="OnWakeRelayChanged" />
+                        <StackPanel x:Name="WakeRelayReadonlyPanel" Margin="0,8,0,0"
+                                    Width="440" HorizontalAlignment="Left" Visibility="Collapsed">
+                            <TextBlock x:Name="WakeRelayText" FontSize="12" Foreground="#5F6B7A" />
+                        </StackPanel>
+                        <TextBlock Text="目标网卡 MAC" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <TextBox Width="440" HorizontalAlignment="Left"
+                                 ToolTip="AA:BB:CC:DD:EE:FF（也接受 AA-BB-… 或 12 位连写）"
+                                 Text="{Binding SelectedProfile.WakeOnLan.MacAddress, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="PVE 管理地址 / 端口" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBox Width="320" HorizontalAlignment="Left"
+                                     ToolTip="PVE 管理地址，发魔包后探测它判断开机是否完成；由代理端解析"
+                                     Text="{Binding SelectedProfile.WakeOnLan.PveHost, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox Width="100" Margin="8,0,0,0" HorizontalAlignment="Left"
+                                     ToolTip="PVE 管理端口，默认 8006"
+                                     Text="{Binding SelectedProfile.WakeOnLan.PvePort}" />
+                        </StackPanel>
+                        <TextBlock Text="等待上线（秒）" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <TextBox Width="120" HorizontalAlignment="Left"
+                                 ToolTip="发魔包后最多等多久 PVE 上线，10~600 秒，默认 180"
+                                 Text="{Binding SelectedProfile.WakeOnLan.WaitSeconds}" />
+                        <TextBlock Text="流程：先探目标 3 次（每 5 秒）都不通 → 间隔 2 秒发 3 次魔包 → 每 5 秒探 PVE 管理端口 → 上线后等 10 秒连接。"
+                                   FontSize="11" Foreground="#5F6B7A" Margin="9,8,0,0" TextWrapping="Wrap"
+                                   Width="440" HorizontalAlignment="Left" />
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

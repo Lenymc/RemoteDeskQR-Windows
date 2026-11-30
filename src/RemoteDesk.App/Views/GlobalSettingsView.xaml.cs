@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using RemoteDesk.Core.Models;
+using RemoteDesk.Core.Wake;
 
 namespace RemoteDesk.App.Views;
 
@@ -70,6 +71,12 @@ internal partial class GlobalSettingsView : UserControl
     /// <summary>正在监听 Name 变化的那条代理（换选中项时换订阅）。</summary>
     private ProxySettings? _nameWatched;
 
+    /// <summary>唤醒中继表单绑「当前选中的那一条」。</summary>
+    private WakeRelaySettings _selectedRelay = new();
+
+    /// <summary>正在监听 Name 变化的那条唤醒中继。</summary>
+    private WakeRelaySettings? _relayNameWatched;
+
     /// <summary>开始录制快捷键：主窗口要先撤掉已注册热键，否则系统把组合键吞掉录不到。</summary>
     public event EventHandler? CaptureStarted;
 
@@ -97,6 +104,9 @@ internal partial class GlobalSettingsView : UserControl
     /// <summary>点了「取消」：不落盘直接关页回主页（已即时生效的改动保留）。</summary>
     public event EventHandler? CancelRequested;
 
+    /// <summary>唤醒中继增删：主窗口要重新挂监听、落盘，并刷新配置页下拉。</summary>
+    public event EventHandler? WakeRelaysChanged;
+
     public GlobalSettingsView(ViewModels.MainViewModel vm, UiState state)
     {
         InitializeComponent();
@@ -106,6 +116,7 @@ internal partial class GlobalSettingsView : UserControl
         // 代理表单绑「当前选中的那一条」全局代理：改一处 = 改 UiState，落盘由主窗口的监听完成
         ProxyTypeBox.ItemsSource = vm.ProxyTypeOptions;
         BuildProxyTabs();
+        BuildWakeRelayTabs();
 
         _minimize = HotkeyBinding.Parse(state.MinimizeHotkey);
         _escape = HotkeyBinding.Parse(state.EscapeHotkey);
@@ -627,6 +638,211 @@ internal partial class GlobalSettingsView : UserControl
         if (_proxyTabLabels.TryGetValue(proxy, out var label))
         {
             label.Text = proxy.DisplayName;
+        }
+    }
+
+    // ================= 唤醒中继（多条） =================
+
+    private readonly Dictionary<WakeRelaySettings, TextBlock> _relayTabLabels = new();
+
+    private void BuildWakeRelayTabs()
+    {
+        var list = _state.WakeRelays;
+        if (list.Count == 0)
+        {
+            list.Add(new WakeRelaySettings());
+        }
+
+        if (!list.Contains(_selectedRelay))
+        {
+            _selectedRelay = list[0];
+        }
+
+        WakeRelayTabs.Children.Clear();
+        _relayTabLabels.Clear();
+
+        for (var i = 0; i < list.Count; i++)
+        {
+            WakeRelayTabs.Children.Add(MakeWakeRelayTab(list[i]));
+        }
+
+        WakeRelayTabs.Children.Add(MakeAddWakeRelayButton());
+        BindWakeRelayForm(_selectedRelay);
+    }
+
+    private Border MakeWakeRelayTab(WakeRelaySettings relay)
+    {
+        var selected = ReferenceEquals(relay, _selectedRelay);
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+
+        var label = new TextBlock
+        {
+            Text = relay.DisplayName,
+            FontSize = 12.5,
+            MaxWidth = 160,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = selected
+                ? (Brush)FindResource("AccentDarkBrush")
+                : (Brush)FindResource("TextBrush")
+        };
+        _relayTabLabels[relay] = label;
+        content.Children.Add(label);
+
+        if (selected)
+        {
+            var remove = new TextBlock
+            {
+                Text = "✕",
+                FontSize = 11,
+                Margin = new Thickness(8, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = "删除这条唤醒中继",
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("SubTextBrush")
+            };
+            remove.MouseEnter += (_, _) => remove.Foreground = (Brush)FindResource("DangerBrush");
+            remove.MouseLeave += (_, _) => remove.Foreground = (Brush)FindResource("SubTextBrush");
+            remove.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                RemoveWakeRelay(relay);
+            };
+            content.Children.Add(remove);
+        }
+
+        var border = new Border
+        {
+            Child = content,
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 6, 6),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            Background = new SolidColorBrush(selected
+                ? Color.FromRgb(0xE8, 0xF0, 0xFE)
+                : Color.FromRgb(0xF7, 0xF9, 0xFC)),
+            BorderBrush = selected
+                ? (Brush)FindResource("AccentBrush")
+                : (Brush)FindResource("LineBrush"),
+            ToolTip = relay.Summary
+        };
+        border.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (!ReferenceEquals(relay, _selectedRelay))
+            {
+                _selectedRelay = relay;
+                BuildWakeRelayTabs();
+            }
+        };
+        return border;
+    }
+
+    private Button MakeAddWakeRelayButton()
+    {
+        var add = new Button
+        {
+            Content = "＋",
+            Style = (Style)FindResource("SecondaryButton"),
+            Padding = new Thickness(9, 2, 9, 2),
+            Margin = new Thickness(0, 0, 0, 6),
+            FontSize = 13,
+            ToolTip = "增加一条唤醒中继"
+        };
+        add.Click += (_, _) =>
+        {
+            var relay = new WakeRelaySettings();
+            _state.WakeRelays.Add(relay);
+            _selectedRelay = relay;
+            BuildWakeRelayTabs();
+            WakeRelaysChanged?.Invoke(this, EventArgs.Empty);
+        };
+        return add;
+    }
+
+    private void RemoveWakeRelay(WakeRelaySettings relay)
+    {
+        var list = _state.WakeRelays;
+        var index = list.IndexOf(relay);
+        if (index < 0)
+        {
+            return;
+        }
+
+        list.RemoveAt(index);
+        if (list.Count == 0)
+        {
+            list.Add(new WakeRelaySettings());
+        }
+
+        _selectedRelay = list[Math.Min(index, list.Count - 1)];
+        BuildWakeRelayTabs();
+        WakeRelaysChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void BindWakeRelayForm(WakeRelaySettings relay)
+    {
+        WakeRelayForm.DataContext = relay;
+        if (!ReferenceEquals(_relayNameWatched, relay))
+        {
+            if (_relayNameWatched is not null)
+            {
+                _relayNameWatched.PropertyChanged -= OnWakeRelayNameChanged;
+            }
+
+            _relayNameWatched = relay;
+            relay.PropertyChanged += OnWakeRelayNameChanged;
+        }
+    }
+
+    private void OnWakeRelayNameChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(WakeRelaySettings.Name) || sender is not WakeRelaySettings relay)
+        {
+            return;
+        }
+
+        if (_relayTabLabels.TryGetValue(relay, out var label))
+        {
+            label.Text = relay.DisplayName;
+        }
+    }
+
+    /// <summary>测试唤醒：拿当前主机配置页里的 MAC 试发一次，结果只写本页文字。</summary>
+    private async void OnTestWakeRelayClick(object sender, RoutedEventArgs e)
+    {
+        var profile = (DataContext as ViewModels.MainViewModel)?.SelectedProfile;
+        if (profile is null)
+        {
+            WakeRelayTestResult.Text = "请先在左侧选一台主机，并填好它的 MAC。";
+            return;
+        }
+
+        var relay = _selectedRelay;
+        if (relay.Validate() is { } error)
+        {
+            WakeRelayTestResult.Text = error;
+            return;
+        }
+
+        WakeRelayTestButton.IsEnabled = false;
+        WakeRelayTestResult.Text = "正在测试…";
+        try
+        {
+            var result = await WakeOnLanClient.WakeAsync(profile.EffectiveProxy, relay,
+                profile.WakeOnLan.MacAddress);
+            WakeRelayTestResult.Text = result.Success
+                ? $"已发出唤醒请求（{result.StatusText}）。主机是否开机请到主页点「测试连通性」。"
+                : result.Message;
+        }
+        catch (Exception ex)
+        {
+            WakeRelayTestResult.Text = $"测试异常：{ex.Message}";
+        }
+        finally
+        {
+            WakeRelayTestButton.IsEnabled = true;
         }
     }
 

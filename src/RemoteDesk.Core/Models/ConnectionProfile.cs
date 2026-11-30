@@ -24,6 +24,7 @@ public sealed class ConnectionProfile : ObservableObject
     private RdpOptions _options = new();
     private bool _useGlobalProxy;
     private string _globalProxyId = string.Empty;
+    private WakeOnLanSettings _wakeOnLan = new();
 
     /// <summary>本连接是否有活动会话。仅用于界面状态点，不参与序列化。</summary>
     [JsonIgnore]
@@ -285,6 +286,22 @@ public sealed class ConnectionProfile : ObservableObject
         set => Set(ref _options, value);
     }
 
+    /// <summary>连接前唤醒主机的配置（默认关；老配置反序列化后由 AfterLoad 补默认值）。</summary>
+    public WakeOnLanSettings WakeOnLan
+    {
+        get => _wakeOnLan;
+        set
+        {
+            if (Set(ref _wakeOnLan, value))
+            {
+                Raise(nameof(WakeSummary));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string WakeSummary => _wakeOnLan?.Summary ?? "未启用";
+
     [JsonIgnore]
     public string TargetEndpoint => string.IsNullOrWhiteSpace(Host) ? "未设置目标" : $"{Host}:{Port}";
 
@@ -308,6 +325,7 @@ public sealed class ConnectionProfile : ObservableObject
     {
         Proxy ??= new ProxySettings();
         Options ??= new RdpOptions();
+        WakeOnLan ??= new WakeOnLanSettings();
         Raise(nameof(DisplayTitle));
         Raise(nameof(TargetEndpoint));
         Raise(nameof(ProxySummary));
@@ -316,6 +334,7 @@ public sealed class ConnectionProfile : ObservableObject
         Raise(nameof(CredentialTarget));
         Raise(nameof(CredentialUserName));
         Raise(nameof(CardColorHex));
+        Raise(nameof(WakeSummary));
     }
 
     /// <summary>全局代理配置变了：走全局代理的主机摘要要跟着刷新。</summary>
@@ -341,7 +360,8 @@ public sealed class ConnectionProfile : ObservableObject
         Proxy = Proxy.Clone(),
         Options = Options.Clone(),
         UseGlobalProxy = UseGlobalProxy,
-        GlobalProxyId = GlobalProxyId
+        GlobalProxyId = GlobalProxyId,
+        WakeOnLan = WakeOnLan.Clone()
     };
 
     /// <summary>用快照覆盖自身的可编辑字段（Id 与回环地址保持当前值），供「取消」丢弃未保存的修改。</summary>
@@ -366,6 +386,7 @@ public sealed class ConnectionProfile : ObservableObject
         Options = snapshot.Options.Clone();
         UseGlobalProxy = snapshot.UseGlobalProxy;
         GlobalProxyId = snapshot.GlobalProxyId;
+        WakeOnLan = snapshot.WakeOnLan.Clone();
     }
 
     public ConnectionProfile CloneAsNew(string newName)
@@ -385,7 +406,8 @@ public sealed class ConnectionProfile : ObservableObject
             Proxy = Proxy.Clone(),
             UseGlobalProxy = UseGlobalProxy,
             GlobalProxyId = GlobalProxyId,
-            Options = Options.Clone()
+            Options = Options.Clone(),
+            WakeOnLan = WakeOnLan.Clone()
         };
         return copy;
     }

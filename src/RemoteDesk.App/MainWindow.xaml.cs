@@ -19,13 +19,14 @@ using RemoteDesk.Core.Proxy;
 using RemoteDesk.Core.Rdp;
 using RemoteDesk.Core.Security;
 using RemoteDesk.Core.Tunnel;
+using RemoteDesk.Core.Wake;
 
 namespace RemoteDesk.App;
 
 public partial class MainWindow : Window
 {
     /// <summary>标题栏显示的版本号，与发布 tag 保持一致。</summary>
-    private const string AppVersion = "v1.11.28i";
+    private const string AppVersion = "v1.11.30c";
 
     private static readonly object ConfigTabKey = new();
 
@@ -65,6 +66,7 @@ public partial class MainWindow : Window
         // 「使用全局代理」的主机在列表/卡片上要显示全局代理摘要，把全局代理列表挂上去；
         // 列表里的每一条都要监听（改了即落盘 + 刷新摘要），增删之后重新挂一遍。
         TrackGlobalProxies();
+        TrackWakeRelays();
 
         BuildConfigTab();
         BuildSettingsTab();
@@ -150,6 +152,39 @@ public partial class MainWindow : Window
         RefreshGlobalProxySummaries();
     }
 
+    /// <summary>
+    /// 把唤醒中继列表整体挂给 Core（主机的 WakeOnLanSettings 按 Id 取值），
+    /// 并给每一条挂上「改动即落盘」的监听。增删中继之后要再调一次。
+    /// </summary>
+    private void TrackWakeRelays()
+    {
+        if (_uiState.WakeRelays.Count == 0)
+        {
+            _uiState.WakeRelays.Add(new WakeRelaySettings());
+        }
+
+        WakeRelaySettings.GlobalRelays = _uiState.WakeRelays;
+
+        foreach (var relay in _uiState.WakeRelays)
+        {
+            relay.PropertyChanged -= OnWakeRelayChanged;
+            relay.PropertyChanged += OnWakeRelayChanged;
+        }
+    }
+
+    private void OnWakeRelayChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(WakeRelaySettings.Id))
+        {
+            return;
+        }
+
+        if (!SuppressConfigSave)
+        {
+            _uiState.Save();
+        }
+    }
+
     private void OnGlobalProxyChanged(object? sender, PropertyChangedEventArgs e)
     {
         // Id 是稳定标识，改它不影响展示，也不必落盘
@@ -210,6 +245,35 @@ public partial class MainWindow : Window
             if (!alive)
             {
                 profile.GlobalProxyId = string.Empty;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            _vm.Save();
+        }
+    }
+
+    /// <summary>
+    /// 某条唤醒中继被删掉后，主机里可能还记着它的 Id：清成空串，
+    /// 由 FindRelay 回退到列表第一条。
+    /// </summary>
+    private void ClearDanglingWakeRelayIds()
+    {
+        var changed = false;
+        foreach (var profile in _vm.Profiles)
+        {
+            var id = profile.WakeOnLan.RelayId;
+            if (string.IsNullOrEmpty(id))
+            {
+                continue;
+            }
+
+            var alive = _uiState.WakeRelays.Any(r => string.Equals(r.Id, id, StringComparison.Ordinal));
+            if (!alive)
+            {
+                profile.WakeOnLan.RelayId = string.Empty;
                 changed = true;
             }
         }
@@ -2436,6 +2500,28 @@ public partial class MainWindow : Window
             _vm.SelectedProfile = profile;
             OnTestClick(this, new RoutedEventArgs());
         };
+        _home.WakeRequested += async (_, profile) =>
+        {
+            SetBusy(true);
+            using var cts = new CancellationTokenSource();
+            _wakeCts = cts;
+            ShowWakeStop(true);
+            try
+            {
+                await WakeProfileAsync(profile, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                _vm.Log(TunnelLogLevel.Warning, $"「{profile.DisplayTitle}」唤醒已停止");
+                FlashStatus($"{profile.DisplayTitle} · 已停止唤醒", false, null);
+            }
+            finally
+            {
+                _wakeCts = null;
+                ShowWakeStop(false);
+                SetBusy(false);
+            }
+        };
         _home.EditRequested += (_, profile) => OpenConfigTab(profile);
         _home.DisconnectRequested += async (_, profile) => await CloseSessionAsync(profile);
         _home.ReconnectRequested += async (_, profile) =>
@@ -2626,6 +2712,21 @@ public partial class MainWindow : Window
 
             _editor.RefreshProxySources();
             FlashStatus($"全局代理共 {_uiState.GlobalProxies.Count} 条", true, null);
+        };
+
+        // 增删了唤醒中继：重新挂监听、清理主机里指向已删中继的引用、落盘并刷新配置页下拉
+        _settingsView.WakeRelaysChanged += (_, _) =>
+        {
+            TrackWakeRelays();
+            ClearDanglingWakeRelayIds();
+
+            if (!SuppressConfigSave)
+            {
+                _uiState.Save();
+            }
+
+            _editor.RefreshWakeRelays();
+            FlashStatus($"唤醒中继共 {_uiState.WakeRelays.Count} 条", true, null);
         };
 
         ContentHost.Children.Add(_settingsView);
@@ -3442,6 +3543,183 @@ public partial class MainWindow : Window
 
     // ================= 连接 / 断开 =================
 
+    /// <summary>
+    /// 首页右键「唤醒主机」：不探测、不轮询，只按固定节奏发 3 次开机魔包。调用方负责 SetBusy。
+    /// </summary>
+    private async Task WakeProfileAsync(ConnectionProfile profile, CancellationToken token)
+    {
+        var wake = profile.WakeOnLan ??= new WakeOnLanSettings();
+        if (wake.Validate() is { } error)
+        {
+            FlashStatus($"{profile.DisplayTitle} · {error}", false, null);
+            _vm.Log(TunnelLogLevel.Warning, $"跳过唤醒：{error}");
+            return;
+        }
+
+        var ok = await SendMagicPacketsAsync(profile, wake, wake.EffectiveRelay!, token);
+        token.ThrowIfCancellationRequested();
+        FlashStatus($"{profile.DisplayTitle} · {(ok ? "已发出 3 次唤醒请求" : "唤醒请求失败")}", ok, null);
+    }
+
+    /// <summary>间隔 2 秒连发 3 次魔包；返回是否至少一次成功。取消时抛 OperationCanceledException。</summary>
+    private async Task<bool> SendMagicPacketsAsync(ConnectionProfile profile, WakeOnLanSettings wake,
+        WakeRelaySettings relay, CancellationToken token)
+    {
+        var anyOk = false;
+        var count = WakeOnLanSettings.MagicPacketCount;
+        for (var i = 1; i <= count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            FlashStatus($"{profile.DisplayTitle} · 发送开机魔包 {i}/{count}…", true, null);
+            try
+            {
+                _vm.Log(TunnelLogLevel.Info,
+                    $"正在唤醒「{profile.DisplayTitle}」（第 {i}/{count} 次，MAC {WakeOnLanSettings.NormalizeMac(wake.MacAddress)}）…");
+                var result = await WakeOnLanClient.WakeAsync(profile.EffectiveProxy, relay, wake.MacAddress, token);
+                token.ThrowIfCancellationRequested();
+
+                foreach (var step in result.Steps)
+                {
+                    _vm.Log(result.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning,
+                        $"唤醒 {i}/{count}：{step}");
+                }
+
+                anyOk |= result.Success;
+                if (!result.Success)
+                {
+                    _vm.Log(TunnelLogLevel.Error, $"第 {i} 次唤醒请求失败：{result.Message}");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _vm.Log(TunnelLogLevel.Error, $"第 {i} 次唤醒异常：{ex.Message}");
+            }
+
+            if (i < count)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(WakeOnLanSettings.MagicPacketIntervalSeconds), token);
+            }
+        }
+
+        return anyOk;
+    }
+
+    /// <summary>
+    /// 连接前的四阶段唤醒编排（用户 2026-11-30 定的节奏）：
+    /// ① 目标主机按 5 秒节拍探 3 次（t=5/10/15 秒），任一通就不唤醒；
+    /// ② 3 次全不通立即发魔包（点连接 → 发魔包约 15 秒），间隔 2 秒连发 3 次；
+    /// ③ 每 5 秒探 PVE 管理端口直到上线或超时；
+    /// ④ PVE 上线后再等 10 秒才继续建 RDP 会话。
+    /// 每一步都在状态栏显示进度；取消时抛 OperationCanceledException 立即中止。
+    /// </summary>
+    private async Task WakeBeforeConnectAsync(ConnectionProfile profile, CancellationToken token)
+    {
+        var wake = profile.WakeOnLan ??= new WakeOnLanSettings();
+        if (wake.Validate() is { } error)
+        {
+            _vm.Log(TunnelLogLevel.Warning, $"跳过唤醒：{error}");
+            FlashStatus($"{profile.DisplayTitle} · 唤醒配置不完整：{error}", false, null);
+            return;
+        }
+
+        var relay = wake.EffectiveRelay!;
+        var proxy = profile.EffectiveProxy;
+
+        // ① 按固定节拍探 3 次：第 i 次对准第 i 个 5 秒，全不通时约 15 秒后发魔包。
+        //    用节拍而非「探完再等 5 秒」，避免探测自身耗时把总延迟越推越长。
+        var probeCount = WakeOnLanSettings.TargetProbeCount;
+        var stageClock = Stopwatch.StartNew();
+        for (var i = 1; i <= probeCount; i++)
+        {
+            var dueMs = (long)WakeOnLanSettings.TargetProbeIntervalSeconds * 1000 * i;
+            var waitMs = dueMs - stageClock.ElapsedMilliseconds;
+            if (waitMs > 0)
+            {
+                var seconds = (int)Math.Ceiling(waitMs / 1000.0);
+                FlashStatus($"{profile.DisplayTitle} · {seconds} 秒后第 {i}/{probeCount} 次探测目标…", true, null);
+                await Task.Delay(TimeSpan.FromMilliseconds(waitMs), token);
+            }
+
+            token.ThrowIfCancellationRequested();
+            FlashStatus($"{profile.DisplayTitle} · 探测目标主机 {i}/{probeCount}…", true, null);
+            var probe = await ConnectivityTester.TestAsync(proxy, profile.Host, profile.Port, token);
+            token.ThrowIfCancellationRequested();
+
+            foreach (var step in probe.Steps)
+            {
+                _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning,
+                    $"探测 {i}/{probeCount}：{step}");
+            }
+
+            if (probe.Success)
+            {
+                _vm.Log(TunnelLogLevel.Info, $"目标主机在线（第 {i} 次探测），跳过唤醒");
+                FlashStatus($"{profile.DisplayTitle} · 目标在线，正在连接…", true, null);
+                return;
+            }
+
+            _vm.Log(TunnelLogLevel.Warning,
+                $"目标主机第 {i}/{probeCount} 次探测未通（{probe.ElapsedText}）");
+        }
+
+        // ② 3 次全不通：立即发魔包，此时距点连接约 15 秒
+        var sent = await SendMagicPacketsAsync(profile, wake, relay, token);
+        if (!sent)
+        {
+            FlashStatus($"{profile.DisplayTitle} · 唤醒请求失败，仍尝试连接", false, null);
+        }
+
+        // ③ 每 5 秒探 PVE 管理端口，直到上线或超时
+        var sw = Stopwatch.StartNew();
+        var deadline = DateTime.UtcNow.AddSeconds(wake.WaitSeconds);
+        var round = 0;
+        var pveOnline = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            token.ThrowIfCancellationRequested();
+            round++;
+            await Task.Delay(TimeSpan.FromSeconds(WakeOnLanSettings.PveProbeIntervalSeconds), token);
+
+            var pve = await ConnectivityTester.TestAsync(proxy, wake.PveHost, wake.PvePort, token);
+            token.ThrowIfCancellationRequested();
+            var elapsed = (int)Math.Round(sw.Elapsed.TotalSeconds);
+            if (pve.Success)
+            {
+                pveOnline = true;
+                _vm.Log(TunnelLogLevel.Info,
+                    $"PVE {wake.PveHost}:{wake.PvePort} 已上线（第 {round} 次探测，等待 {elapsed} 秒）");
+                FlashStatus($"{profile.DisplayTitle} · PVE 已上线，{WakeOnLanSettings.AfterPveOnlineDelaySeconds} 秒后连接…",
+                    true, null);
+                break;
+            }
+
+            _vm.Log(TunnelLogLevel.Info,
+                $"等待 PVE 上线：第 {round} 次探测未通（{elapsed}/{wake.WaitSeconds} 秒）");
+            FlashStatus($"{profile.DisplayTitle} · 等待 PVE 上线…（第 {round} 次，{elapsed}/{wake.WaitSeconds} 秒）",
+                true, pve.Message);
+        }
+
+        if (!pveOnline)
+        {
+            _vm.Log(TunnelLogLevel.Warning,
+                $"等待 {wake.WaitSeconds} 秒后 PVE 仍未上线，按原行为仍尝试连接");
+            FlashStatus($"{profile.DisplayTitle} · PVE 未上线，仍尝试连接", false, null);
+            return;
+        }
+
+        // ④ PVE 上线后再等 10 秒（每秒刷新倒计时，避免状态栏 8 秒后自动恢复）
+        for (var left = WakeOnLanSettings.AfterPveOnlineDelaySeconds; left >= 1; left--)
+        {
+            token.ThrowIfCancellationRequested();
+            FlashStatus($"{profile.DisplayTitle} · PVE 已上线，{left} 秒后连接 Windows…", true, null);
+            await Task.Delay(TimeSpan.FromSeconds(1), token);
+        }
+    }
+
     private async Task StartSessionAsync(ConnectionProfile profile)
     {
         var error = ValidateProfile(profile);
@@ -3453,6 +3731,12 @@ public partial class MainWindow : Window
 
         SetBusy(true);
         SaveQuietly();
+
+        // 探测 / 开机流程可被状态栏「停止」取消；按钮只在流程进行时露面。
+        using var wakeCts = new CancellationTokenSource();
+        _wakeCts = wakeCts;
+        ShowWakeStop(profile.WakeOnLan.Enabled);
+        var wakeToken = wakeCts.Token;
 
         var view = CreateSessionTab(profile);
 
@@ -3466,17 +3750,24 @@ public partial class MainWindow : Window
             _vm.Log(TunnelLogLevel.Info,
                 $"准备连接 {profile.TargetEndpoint}，代理：{connector.DisplayName}");
 
-            // 先探一次：把「本机→代理」和「代理→目标」分开暴露，
-            // 免得 RDP 控件只丢一句笼统的失败。
-            var probe = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
-            foreach (var step in probe.Steps)
+            // 配了开机唤醒：走四阶段编排（探目标 3 次 → 发 3 次魔包 → 探 PVE → 等 10 秒），
+            // 每步都在状态栏报进度。没配：沿用原来的单次探测，只记日志不阻断连接。
+            if (profile.WakeOnLan.Enabled)
             {
-                _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning, $"探测：{step}");
+                await WakeBeforeConnectAsync(profile, wakeToken);
             }
-
-            if (!probe.Success)
+            else
             {
-                _vm.Log(TunnelLogLevel.Warning, $"通道探测未通过（{probe.ElapsedText}），仍将尝试连接");
+                var probe = await ConnectivityTester.TestAsync(profile.EffectiveProxy, profile.Host, profile.Port);
+                foreach (var step in probe.Steps)
+                {
+                    _vm.Log(probe.Success ? TunnelLogLevel.Info : TunnelLogLevel.Warning, $"探测：{step}");
+                }
+
+                if (!probe.Success)
+                {
+                    _vm.Log(TunnelLogLevel.Warning, $"通道探测未通过（{probe.ElapsedText}），仍将尝试连接");
+                }
             }
 
             if (!EnsureCredential(profile))
@@ -3507,6 +3798,12 @@ public partial class MainWindow : Window
             _vm.Log(TunnelLogLevel.Info,
                 $"已将 RDP 引擎指向本地隧道 {session.LocalEndpoint}，画面将显示在当前标签页。");
             _vm.Log(TunnelLogLevel.Info, $"宿主状态：{view.HostState}");
+        }
+        catch (OperationCanceledException) when (wakeCts.IsCancellationRequested)
+        {
+            _vm.Log(TunnelLogLevel.Warning, $"「{profile.DisplayTitle}」探测 / 开机已停止，取消本次连接");
+            FlashStatus($"{profile.DisplayTitle} · 已停止，未建立连接", false, null);
+            CloseSession(profile);
         }
         catch (Exception ex)
         {
@@ -3539,6 +3836,8 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _wakeCts = null;
+            ShowWakeStop(false);
             SetBusy(false);
             UpdateShellState();
         }
@@ -3815,6 +4114,9 @@ public partial class MainWindow : Window
     private Brush? _sessionInfoDefaultBrush;
     private DispatcherTimer? _statusFlashTimer;
 
+    /// <summary>连接前探测 / 开机流程的取消源；状态栏「停止」按钮会 Cancel 它。</summary>
+    private CancellationTokenSource? _wakeCts;
+
     private void FlashStatus(string text, bool ok, string? tooltip)
     {
         _statusFlash = text;
@@ -3840,6 +4142,28 @@ public partial class MainWindow : Window
 
         _statusFlashTimer.Stop();
         _statusFlashTimer.Start();
+    }
+
+    /// <summary>探测 / 开机流程进行时亮出状态栏「停止」，结束后收起。</summary>
+    private void ShowWakeStop(bool visible)
+    {
+        StopWakeButton.IsEnabled = true;
+        StopWakeButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>状态栏「停止」：取消当前主机的探测或开机流程，不波及已连着的 RDP 会话。</summary>
+    private void OnStopWakeClick(object sender, RoutedEventArgs e)
+    {
+        var cts = _wakeCts;
+        if (cts is null || cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        StopWakeButton.IsEnabled = false;
+        _vm.Log(TunnelLogLevel.Warning, "用户点了「停止」，正在终止探测 / 开机流程");
+        FlashStatus("正在停止…", false, null);
+        cts.Cancel();
     }
 
     /// <summary>临时提示还在显示时，让 UpdateShellState 别把状态栏那一格刷回端点信息。</summary>

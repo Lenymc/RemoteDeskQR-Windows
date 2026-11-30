@@ -245,6 +245,11 @@
 
                 <!-- 会话操作 + 配置目录 -->
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- 探测 / 开机流程进行中才出现：终止当前主机的探测或开机 -->
+                    <Button x:Name="StopWakeButton" Content="停止"
+                            Style="{StaticResource SecondaryButton}" Click="OnStopWakeClick"
+                            Visibility="Collapsed" Padding="10,3" FontSize="12" Margin="0,0,6,0"
+                            ToolTip="终止当前主机的连通性探测或开机唤醒流程" />
                     <Button x:Name="KeyboardButton" Content="键盘"
                             Style="{StaticResource SecondaryButton}" Click="OnToggleKeyboardClick"
                             Padding="10,3" FontSize="12" Margin="0,0,6,0"

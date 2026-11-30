@@ -92,6 +92,52 @@ public partial class ProfileEditor : UserControl
         }
 
         SyncProxySource();
+        SyncWakeRelay();
+    }
+
+    // ================= 唤醒中继 =================
+
+    /// <summary>重建中继下拉项并按主机里记的 RelayId 反推选中项（不留旧下标）。</summary>
+    private void SyncWakeRelay()
+    {
+        var profile = _vm?.SelectedProfile;
+        if (profile is null)
+        {
+            return;
+        }
+
+        var relays = WakeRelaySettings.GlobalRelays;
+        WakeRelayBox.ItemsSource = relays.ToList();
+        var id = string.IsNullOrWhiteSpace(profile.WakeOnLan.RelayId)
+            ? relays.FirstOrDefault()?.Id ?? string.Empty
+            : profile.WakeOnLan.RelayId;
+        WakeRelayBox.SelectedValue = id;
+
+        var relay = WakeRelaySettings.FindRelay(id);
+        WakeRelayReadonlyPanel.Visibility = relay is null ? Visibility.Collapsed : Visibility.Visible;
+        WakeRelayText.Text = relay?.Summary ?? "未配置唤醒中继，请先到「全局设置」添加";
+    }
+
+    /// <summary>中继列表增删或字段改动后由主窗口调用，刷新下拉与只读摘要。</summary>
+    public void RefreshWakeRelays()
+    {
+        if (!WakeRelayBox.IsDropDownOpen)
+        {
+            SyncWakeRelay();
+        }
+    }
+
+    private void OnWakeRelayChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var profile = _vm?.SelectedProfile;
+        if (profile is null || WakeRelayBox.SelectedValue is not string id)
+        {
+            return;
+        }
+
+        profile.WakeOnLan.RelayId = id;
+        var relay = WakeRelaySettings.FindRelay(id);
+        WakeRelayText.Text = relay?.Summary ?? "未配置唤醒中继，请先到「全局设置」添加";
     }
 
     // ================= 代理来源（全局 / 自定义） =================
