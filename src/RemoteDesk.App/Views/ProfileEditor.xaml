@@ -247,6 +247,34 @@
                                 </StackPanel>
                             </Grid>
                         </StackPanel>
+
+                        <!-- ===== 开机唤醒 ===== -->
+                        <Separator Margin="0,16,0,12" />
+                        <TextBlock Text="开机唤醒" FontSize="13" FontWeight="SemiBold" Margin="9,0,0,0" />
+                        <CheckBox x:Name="WakeEnabledBox" Content="连接时若主机未开机，自动唤醒"
+                                  Margin="9,8,0,0"
+                                  IsChecked="{Binding SelectedProfile.WakeOnLan.Enabled, Mode=TwoWay}" />
+                        <TextBlock Text="唤醒中继（在「全局设置」里配置 Debian 地址与广播地址）"
+                                   Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <ComboBox x:Name="WakeRelayBox" Width="440" HorizontalAlignment="Left"
+                                  DisplayMemberPath="DisplayName"
+                                  SelectedValuePath="Id"
+                                  SelectionChanged="OnWakeRelayChanged" />
+                        <StackPanel x:Name="WakeRelayReadonlyPanel" Margin="0,8,0,0"
+                                    Width="440" HorizontalAlignment="Left" Visibility="Collapsed">
+                            <TextBlock x:Name="WakeRelayText" FontSize="12" Foreground="#5F6B7A" />
+                        </StackPanel>
+                        <TextBlock Text="目标网卡 MAC" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <TextBox Width="440" HorizontalAlignment="Left"
+                                 ToolTip="AA:BB:CC:DD:EE:FF（也接受 AA-BB-… 或 12 位连写）"
+                                 Text="{Binding SelectedProfile.WakeOnLan.MacAddress, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="等待上线（秒）" Style="{StaticResource FieldLabel}" Margin="9,10,0,4" />
+                        <TextBox Width="120" HorizontalAlignment="Left"
+                                 ToolTip="唤醒后最多等多久，10~600 秒，默认 180"
+                                 Text="{Binding SelectedProfile.WakeOnLan.WaitSeconds}" />
+                        <TextBlock Text="唤醒只是发出开机魔包；真正连上要等 RDP 服务起来，通常 1~3 分钟。"
+                                   FontSize="11" Foreground="#5F6B7A" Margin="9,8,0,0" TextWrapping="Wrap"
+                                   Width="440" HorizontalAlignment="Left" />
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

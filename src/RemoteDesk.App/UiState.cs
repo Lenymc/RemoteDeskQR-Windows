@@ -103,6 +103,12 @@ internal sealed class UiState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProxySettings? GlobalProxy { get; set; }
 
+    /// <summary>
+    /// 唤醒中继列表：连接前自动唤醒主机时，经主机当前用的代理请求这些中继发开机魔包。
+    /// 老版本 ui.json 没有这个字段，Load 时补一条默认中继（广播地址取 192.168.43.255）。
+    /// </summary>
+    public List<WakeRelaySettings> WakeRelays { get; set; } = new();
+
     // ---- 主窗口位置与尺寸 ----
     // 全部可空：老版本的 ui.json 里没有这几个字段，反序列化后就是 null，
     // 这时应当沿用 XAML 里的默认尺寸 + CenterScreen，而不是被 0 拽到左上角。
@@ -170,6 +176,13 @@ internal sealed class UiState
             if (state.GlobalProxies.Count == 0)
             {
                 state.GlobalProxies.Add(new ProxySettings());
+            }
+
+            // 老版本 ui.json 没有唤醒中继：补一条默认项（用户仍需填 Host）
+            state.WakeRelays ??= new List<WakeRelaySettings>();
+            if (state.WakeRelays.Count == 0)
+            {
+                state.WakeRelays.Add(new WakeRelaySettings());
             }
 
             // Id 不需要补：老配置没有该字段时，反序列化前属性初始化器已生成 GUID，

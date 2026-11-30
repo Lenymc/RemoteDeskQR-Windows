@@ -36,6 +36,9 @@ public partial class HomeView : UserControl
     /// <summary>右键菜单「测试连通性」：只探通路，不发起 RDP 连接。</summary>
     public event EventHandler<ConnectionProfile>? TestRequested;
 
+    /// <summary>右键菜单「唤醒主机」：经中继发一次开机魔包，不发起 RDP 连接。</summary>
+    public event EventHandler<ConnectionProfile>? WakeRequested;
+
     /// <summary>右键菜单「编辑」：在配置页打开这台主机。</summary>
     public event EventHandler<ConnectionProfile>? EditRequested;
 
@@ -160,6 +163,14 @@ public partial class HomeView : UserControl
         if (MenuProfile(sender) is { } profile)
         {
             TestRequested?.Invoke(this, profile);
+        }
+    }
+
+    private void OnMenuWake(object sender, RoutedEventArgs e)
+    {
+        if (MenuProfile(sender) is { } profile)
+        {
+            WakeRequested?.Invoke(this, profile);
         }
     }
 
