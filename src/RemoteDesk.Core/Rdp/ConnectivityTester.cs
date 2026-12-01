@@ -127,6 +127,8 @@ public static class ConnectivityTester
 
     /// <summary>
     /// 端到端探测：本机 → 隧道 → 代理 → 远程主机，四段都通才算通。
+    /// 传了 pveHost/pvePort 时再加一道 PVE 宿主机在线校验（⑤），
+    /// 避免"RDP 端口有回应但 PVE 没开机"被误判成主机可用。
     ///
     /// 与 <see cref="TestAsync"/> 的差别正是「准不准」的关键：
     /// 1) 走的是真正给 RDP 控件用的那条隧道（TunnelServer），代理认证、CONNECT 全部按实际路径执行；
@@ -136,7 +138,8 @@ public static class ConnectivityTester
     ///    两者分开报，不会把代理拨号的时间混进时延里。
     /// </summary>
     public static async Task<EndToEndResult> TestEndToEndAsync(ProxySettings proxy, string host, int port,
-        string? bindAddress = null, CancellationToken cancellationToken = default)
+        string? bindAddress = null, CancellationToken cancellationToken = default,
+        string? pveHost = null, int pvePort = 0)
     {
         var steps = new List<string>();
         var channelReady = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -264,6 +267,24 @@ public static class ConnectivityTester
 
             var rtt = (int)Math.Round(rttSw.Elapsed.TotalMilliseconds);
             steps.Add($"④ 远程主机的 RDP 服务已回应握手，往返 {rtt} ms");
+
+            // ⑤ 配了开机唤醒的主机：PVE 宿主机必须在线。否则即使 RDP 端口上有东西回话，
+            //    也说明请求被代理/转发引到了别处，不能算这台主机真的可用。
+            if (!string.IsNullOrWhiteSpace(pveHost) && pvePort is > 0 and <= 65535)
+            {
+                var pve = await TestAsync(proxy, pveHost, pvePort, cancellationToken).ConfigureAwait(false);
+                if (!pve.Success)
+                {
+                    steps.Add($"⑤ PVE 管理端口 {pveHost}:{pvePort} 不可达");
+                    return new EndToEndResult(false,
+                        $"RDP 通道已通，但 PVE 管理端口 {pveHost}:{pvePort} 不可达——"
+                        + "这台主机按配置应在 PVE 上，宿主机未上线时不应判为连通。\n"
+                        + pve.Message,
+                        steps, rtt, (int)Math.Round(setupSw.Elapsed.TotalMilliseconds));
+                }
+
+                steps.Add($"⑤ PVE 管理端口 {pveHost}:{pvePort} 可达");
+            }
 
             return new EndToEndResult(true,
                 $"成功：本机 → 隧道 → {(proxy.Type == ProxyType.None ? "直连" : connector.DisplayName)} → {host}:{port} 全链路可用\n"

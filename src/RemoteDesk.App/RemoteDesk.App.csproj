@@ -12,8 +12,8 @@
     <RootNamespace>RemoteDesk.App</RootNamespace>
     <AssemblyName>RemoteDeskQR</AssemblyName>
     <Product>RemoteDeskQR</Product>
-    <!-- 版本号：v1.11.30c，Version 为对应的纯数字形式。 -->
-    <Version>1.11.30</Version>
+    <!-- 版本号：v1.12.1a，Version 为对应的纯数字形式。 -->
+    <Version>1.12.1</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>

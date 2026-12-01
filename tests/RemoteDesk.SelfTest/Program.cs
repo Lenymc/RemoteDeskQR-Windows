@@ -290,6 +290,54 @@ internal static class Program
             Assert(result.RttMilliseconds is null, "失败时不该给时延");
         });
 
+        await Test("端到端探测：RDP 通了但 PVE 未上线时判失败", async () =>
+        {
+            var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var fakePort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+            var server = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+                var request = new byte[19];
+                var got = 0;
+                while (got < request.Length)
+                {
+                    var read = await stream.ReadAsync(request.AsMemory(got));
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    got += read;
+                }
+
+                var response = new byte[]
+                {
+                    0x03, 0x00, 0x00, 0x13,
+                    0x0E, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00,
+                    0x02, 0x00, 0x08, 0x00,
+                    0x01, 0x00, 0x00, 0x00
+                };
+                await stream.WriteAsync(response);
+                await stream.FlushAsync();
+                await Task.Delay(100);
+            });
+
+            var settings = new ProxySettings { Type = ProxyType.None, ConnectTimeoutSeconds = 3 };
+            // 1 端口几乎不可能监听，模拟 PVE 宿主机未开机
+            var result = await ConnectivityTester.TestEndToEndAsync(
+                settings, "127.0.0.1", fakePort, null, Ct(15), "127.0.0.1", 1);
+
+            listener.Stop();
+            await server;
+
+            Assert(!result.Success, "PVE 未上线时不应判为连通：" + result.Message);
+            Assert(result.Message.Contains("PVE"), "应明确指出 PVE 不可达：" + result.Message);
+            Assert(result.RttMilliseconds is not null, "RDP 握手确实发生过，时延应保留供排障");
+        });
+
         await Test("全局代理名称：自定义优先，留空回退「全局代理 N」且能落盘", () =>
         {
             var first = new ProxySettings();

@@ -14,7 +14,8 @@ public sealed class ProxySettings : ObservableObject
 
     /// <summary>
     /// 按 Id 找全局代理；Id 为空（老配置只记了「用全局」没记用哪个）时退回列表第一个，
-    /// 保持改造前的行为。找不到返回 null，由调用方决定回退策略。
+    /// 保持改造前的行为。显式指定了 Id 但找不到时返回 null —— 静默回退到第一条会让
+    /// 「测试连通性」跑在错误的代理上，得出与用户配置不符的结论。
     /// </summary>
     public static ProxySettings? FindGlobal(string? id)
     {
@@ -37,7 +38,7 @@ public sealed class ProxySettings : ObservableObject
             }
         }
 
-        return list[0];
+        return null;
     }
 
     /// <summary>全局代理在列表里的序号（1 起），用于「全局代理 1 / 2」这种显示名。找不到返回 0。</summary>

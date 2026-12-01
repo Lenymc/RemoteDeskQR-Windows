@@ -68,6 +68,12 @@ public partial class MainWindow : Window
         TrackGlobalProxies();
         TrackWakeRelays();
 
+        // 启动时也要把失效的全局代理 / 唤醒中继 Id 清掉：
+        // 只在「全局设置」里增删时才清理的话，上次运行留下的失效 Id 会让启动后的
+        // 连通性测试静默走错代理（FindGlobal 找不到显式 Id 时不再回退第一条）。
+        ClearDanglingGlobalProxyIds();
+        ClearDanglingWakeRelayIds();
+
         BuildConfigTab();
         BuildSettingsTab();
         BuildHomeTab();
@@ -3646,7 +3652,11 @@ public partial class MainWindow : Window
 
             token.ThrowIfCancellationRequested();
             FlashStatus($"{profile.DisplayTitle} · 探测目标主机 {i}/{probeCount}…", true, null);
-            var probe = await ConnectivityTester.TestAsync(proxy, profile.Host, profile.Port, token);
+            // 目标在线判断必须用端到端探测（含 RDP X.224 握手）。
+            // 早期这里用 TestAsync 只探 TCP：全局代理接受 CONNECT 但目标没有 RDP 服务时
+            // 会误判"在线"，跳过发魔包，客户反馈的"PVE 没开机却说 51 能连"即出于此。
+            var probe = await ConnectivityTester.TestEndToEndAsync(
+                proxy, profile.Host, profile.Port, profile.EffectiveLoopbackAddress, token);
             token.ThrowIfCancellationRequested();
 
             foreach (var step in probe.Steps)
@@ -3663,7 +3673,7 @@ public partial class MainWindow : Window
             }
 
             _vm.Log(TunnelLogLevel.Warning,
-                $"目标主机第 {i}/{probeCount} 次探测未通（{probe.ElapsedText}）");
+                $"目标主机第 {i}/{probeCount} 次探测未通（{FirstLine(probe.Message)}）");
         }
 
         // ② 3 次全不通：立即发魔包，此时距点连接约 15 秒
@@ -4064,8 +4074,12 @@ public partial class MainWindow : Window
             _vm.Log(TunnelLogLevel.Info, $"开始测试连通性：{profile.DisplayTitle}…");
             FlashStatus($"{profile.DisplayTitle} · 正在测试…", true, null);
 
+            var wake = profile.WakeOnLan;
             var result = await ConnectivityTester.TestEndToEndAsync(
-                profile.EffectiveProxy, profile.Host, profile.Port, profile.EffectiveLoopbackAddress);
+                profile.EffectiveProxy, profile.Host, profile.Port, profile.EffectiveLoopbackAddress,
+                default,
+                wake is { Enabled: true } && !string.IsNullOrWhiteSpace(wake.PveHost) ? wake.PveHost : null,
+                wake is { Enabled: true } ? wake.PvePort : 0);
 
             foreach (var step in result.Steps)
             {
@@ -4436,6 +4450,12 @@ public partial class MainWindow : Window
 
     private static string? ValidateProfile(ConnectionProfile profile)
     {
+        if (profile.UseGlobalProxy && !string.IsNullOrWhiteSpace(profile.GlobalProxyId)
+            && ProxySettings.FindGlobal(profile.GlobalProxyId) is null)
+        {
+            return "这台主机选择的全局代理已不存在，请到「全局设置」重新选择代理来源。";
+        }
+
         if (string.IsNullOrWhiteSpace(profile.Host))
         {
             return "请填写目标主机地址（内网 IP 或域名）。";
